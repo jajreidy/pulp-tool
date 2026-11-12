@@ -9,7 +9,10 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import TYPE_CHECKING, Iterator, Literal, Sequence, cast
+
+if TYPE_CHECKING:
+    from pulp_tool.api.pulp_client.client import PulpClient
 
 from pulp_tool.models.pulp_results import PULP_RESULTS_ORAS_MEDIA_TYPE
 
@@ -35,12 +38,51 @@ def _select_oci_auth_binary() -> str:
     return path
 
 
-@contextmanager
-def _oci_registry_config(oci_target: str) -> Iterator[str]:
-    """
-    Build a Docker-style registry config for ``oci_target`` via Konflux ``select-oci-auth``.
+def _load_registry_auths(path: str) -> dict[str, dict[str, str]]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise OrasPublishError(f"Invalid registry config at {path}: {exc}") from exc
+    auths = data.get("auths")
+    return auths if isinstance(auths, dict) else {}
 
-    Reads credentials from ``AUTHFILE`` or ``$HOME/.docker/config.json`` (Tekton-injected merged secrets).
+
+def _write_merged_registry_config(*paths: str) -> str:
+    merged: dict[str, dict[str, str]] = {}
+    for path in paths:
+        merged.update(_load_registry_auths(path))
+    body = {"auths": merged}
+    tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, encoding="utf-8")
+    json.dump(body, tmp)
+    tmp.close()
+    return tmp.name
+
+
+def merge_registry_config_paths(*paths: str) -> str:
+    """Merge Docker ``auths`` from multiple registry config files (later paths override host keys)."""
+    return _write_merged_registry_config(*paths)
+
+
+def registry_config_has_auth_for_host(config_path: str, registry_host: str) -> bool:
+    """Return whether ``config_path`` carries HTTP auth for ``registry_host`` (or ``host:443``)."""
+    auths = _load_registry_auths(config_path)
+    hosts = {registry_host}
+    if ":" not in registry_host:
+        hosts.add(f"{registry_host}:443")
+    for host in hosts:
+        entry = auths.get(host)
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("auth") or entry.get("identitytoken"):
+            return True
+    return False
+
+
+def select_oci_auth_registry_config_path(oci_target: str) -> str:
+    """
+    Run Konflux ``select-oci-auth`` for ``oci_target`` and return a temp config path.
+
+    Caller must delete the file when done (``Path.unlink``).
     """
     auth_bin = _select_oci_auth_binary()
     auth_result = subprocess.run(
@@ -56,17 +98,478 @@ def _oci_registry_config(oci_target: str) -> Iterator[str]:
     config_body = auth_result.stdout or ""
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, encoding="utf-8") as tmp:
         tmp.write(config_body)
-        config_path = tmp.name
+        return tmp.name
+
+
+@contextmanager
+def _oci_registry_config(oci_target: str, *, extra_registry_config_path: str | None = None) -> Iterator[str]:
+    """
+    Build a Docker-style registry config for ``oci_target`` via Konflux ``select-oci-auth``.
+
+    Reads credentials from ``AUTHFILE`` or ``$HOME/.docker/config.json`` (Tekton-injected merged secrets).
+    """
+    config_path = select_oci_auth_registry_config_path(oci_target)
+    merged_path: str | None = None
     try:
-        yield config_path
+        if extra_registry_config_path:
+            merged_path = _write_merged_registry_config(config_path, extra_registry_config_path)
+            yield merged_path
+        else:
+            yield config_path
     finally:
         Path(config_path).unlink(missing_ok=True)
+        if merged_path:
+            Path(merged_path).unlink(missing_ok=True)
 
 
-def _run_oras(args: list[str], oci_target: str, *, cwd: str | Path | None = None) -> subprocess.CompletedProcess[str]:
-    with _oci_registry_config(oci_target) as registry_config:
-        cmd = ["oras", "--registry-config", registry_config, *args]
+def _run_oras(
+    args: list[str],
+    oci_target: str,
+    *,
+    cwd: str | Path | None = None,
+    extra_registry_config_path: str | None = None,
+    client_tls_cert: tuple[str, str] | None = None,
+    destination_cp_flags: list[str] | None = None,
+    registry_config_override: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    if registry_config_override:
+        cmd = ["oras", "--registry-config", registry_config_override, *args]
+        if client_tls_cert and client_tls_cert[0] and client_tls_cert[1]:
+            cmd.extend(["--cert", client_tls_cert[0], "--key", client_tls_cert[1]])
         return subprocess.run(cmd, capture_output=True, text=True, check=False, cwd=cwd)
+
+    subcommand = args[0] if args else ""
+    split_cp_destination = bool(subcommand == "cp" and extra_registry_config_path)
+    merge_for_non_cp = extra_registry_config_path if not split_cp_destination else None
+
+    with _oci_registry_config(oci_target, extra_registry_config_path=merge_for_non_cp) as registry_config:
+        if subcommand == "cp":
+            # ``oras cp`` does not accept root-level ``--registry-config`` (unlike push/resolve/pull).
+            cp_tail = args[1:]
+            from_config = registry_config
+            to_config = cast(str, extra_registry_config_path) if split_cp_destination else registry_config
+            cmd = [
+                "oras",
+                "cp",
+                "--from-registry-config",
+                from_config,
+                "--to-registry-config",
+                to_config,
+            ]
+            if client_tls_cert and client_tls_cert[0] and client_tls_cert[1]:
+                cmd.extend(
+                    [
+                        "--to-cert-file",
+                        client_tls_cert[0],
+                        "--to-key-file",
+                        client_tls_cert[1],
+                    ]
+                )
+            if destination_cp_flags:
+                cmd.extend(destination_cp_flags)
+            cmd.extend(cp_tail)
+        else:
+            cmd = ["oras", "--registry-config", registry_config, *args]
+            if client_tls_cert and client_tls_cert[0] and client_tls_cert[1]:
+                cmd.extend(["--cert", client_tls_cert[0], "--key", client_tls_cert[1]])
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, cwd=cwd)
+
+
+def _is_oras_auth_failure(result: subprocess.CompletedProcess[str]) -> bool:
+    if result.returncode == 0:
+        return False
+    text = f"{result.stderr or ''}{result.stdout or ''}".lower()
+    return any(
+        marker in text
+        for marker in (
+            "unauthorized",
+            "denied",
+            "not authorized",
+            "authentication required",
+            "access to the requested resource is not authorized",
+            "basic credential not found",
+        )
+    )
+
+
+def _select_registry_config_for_cp(
+    oci_ref: str,
+    *,
+    client: PulpClient | None,
+    extra_config_paths: Sequence[str],
+    side: Literal["from", "to"],
+) -> str:
+    """
+    Run ``select-oci-auth`` for ``oci_ref``, merging Pulp registry Basic Auth when needed.
+
+    Konflux ``select-oci-auth`` often omits ``packages.redhat.com``; sibling ``username``/``password`` from
+    ``--config`` / ``--source-config`` must still be applied for Pulp container-registry push.
+    """
+    from .pulp_container_oci import (
+        _pulp_registry_credentials,
+        _pulp_registry_credentials_for_destination,
+        build_pulp_cp_registry_config_for_ref,
+        uses_pulp_container_registry,
+        write_pulp_registry_auth_config,
+    )
+
+    select_path = select_oci_auth_registry_config_path(oci_ref)
+    pulp_temp: str | None = None
+    try:
+        if client is None or not uses_pulp_container_registry(oci_ref, client):
+            return select_path
+        if side == "to":
+            if not _pulp_registry_credentials_for_destination(client):
+                return select_path
+            registry_host = oci_ref.split("/", 1)[0]
+            pulp_temp = write_pulp_registry_auth_config(client, registry_host, destination_only=True)
+        else:
+            if not _pulp_registry_credentials(client, extra_config_paths):
+                return select_path
+            pulp_temp, _flags = build_pulp_cp_registry_config_for_ref(
+                client,
+                oci_ref,
+                extra_config_paths=extra_config_paths,
+                side=side,
+            )
+        if not pulp_temp:
+            return select_path
+        merged = merge_registry_config_paths(select_path, pulp_temp)
+        Path(select_path).unlink(missing_ok=True)
+        Path(pulp_temp).unlink(missing_ok=True)
+        return merged
+    except OrasPublishError:
+        if pulp_temp:
+            Path(pulp_temp).unlink(missing_ok=True)
+        return select_path
+
+
+def _run_oras_cp_hybrid(
+    source: str,
+    target: str,
+    *,
+    from_registry_config: str | None = None,
+    to_registry_config: str | None = None,
+    from_client_tls_cert: tuple[str, str] | None = None,
+    to_client_tls_cert: tuple[str, str] | None = None,
+    from_cp_flags: list[str] | None = None,
+    destination_cp_flags: list[str] | None = None,
+    pulp_client: PulpClient | None = None,
+    extra_config_paths: Sequence[str] = (),
+) -> subprocess.CompletedProcess[str]:
+    """
+    Run ``oras cp`` with explicit per-side registry configs.
+
+    Sides set to ``None`` use Konflux ``select-oci-auth`` for that ref.
+    """
+    created: list[str] = []
+    try:
+        from_config = from_registry_config
+        if from_config is None:
+            from_config = _select_registry_config_for_cp(
+                source,
+                client=pulp_client,
+                extra_config_paths=extra_config_paths,
+                side="from",
+            )
+            created.append(from_config)
+        to_config = to_registry_config
+        if to_config is None:
+            to_config = _select_registry_config_for_cp(
+                target,
+                client=pulp_client,
+                extra_config_paths=extra_config_paths,
+                side="to",
+            )
+            created.append(to_config)
+        cmd = [
+            "oras",
+            "cp",
+            "--from-registry-config",
+            from_config,
+            "--to-registry-config",
+            to_config,
+        ]
+        if from_client_tls_cert and from_client_tls_cert[0] and from_client_tls_cert[1]:
+            cmd.extend(
+                [
+                    "--from-cert-file",
+                    from_client_tls_cert[0],
+                    "--from-key-file",
+                    from_client_tls_cert[1],
+                ]
+            )
+        if to_client_tls_cert and to_client_tls_cert[0] and to_client_tls_cert[1]:
+            cmd.extend(
+                [
+                    "--to-cert-file",
+                    to_client_tls_cert[0],
+                    "--to-key-file",
+                    to_client_tls_cert[1],
+                ]
+            )
+        if from_cp_flags:
+            cmd.extend(from_cp_flags)
+        if destination_cp_flags:
+            cmd.extend(destination_cp_flags)
+        cmd.extend([source, target])
+        logger.warning(
+            "oras cp command shape: %s",
+            " ".join(_redacted_oras_cp_argv(cmd)),
+        )
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+    finally:
+        for path in created:
+            Path(path).unlink(missing_ok=True)
+
+
+def _redacted_oras_cp_argv(cmd: list[str]) -> list[str]:
+    """Return ``oras cp`` argv with secrets replaced for logging."""
+    skip_next = False
+    redacted: list[str] = []
+    secret_flags = {
+        "--from-password",
+        "--to-password",
+        "--from-key-file",
+        "--to-key-file",
+    }
+    for part in cmd:
+        if skip_next:
+            redacted.append("***")
+            skip_next = False
+            continue
+        if part in secret_flags:
+            redacted.append(part)
+            skip_next = True
+            continue
+        redacted.append(part)
+    return redacted
+
+
+def _copy_oci_artifact_layout_bridge(
+    client: PulpClient,
+    source: str,
+    target: str,
+    *,
+    extra_config_paths: Sequence[str] = (),
+) -> tuple[subprocess.CompletedProcess[str], str | None, tuple[str, str] | None, list[str]]:
+    """
+    Quay (or external) → Pulp registry via OCI layout (two ``oras cp`` legs, separate auth per leg).
+
+    Avoids mixed-registry ``--from-registry-config`` / ``--to-registry-config`` auth conflicts.
+    """
+    import shutil
+
+    from .pulp_container_oci import (
+        build_pulp_destination_registry_config,
+        log_pulp_registry_oras_auth_diagnostics,
+        log_pulp_registry_push_authorization_hint,
+        pulp_registry_oras_client_tls,
+    )
+
+    _ = extra_config_paths
+    registry_tls = pulp_registry_oras_client_tls(client)
+    log_pulp_registry_oras_auth_diagnostics(
+        client,
+        operation="layout bridge (mixed registry)",
+        registry_tls=registry_tls,
+        cp_dest_auth="destination-flags",
+        destination_only=True,
+    )
+    layout_root = tempfile.mkdtemp(prefix="pulp-tool-oras-layout-")
+    layout_ref = f"{layout_root}:bundle"
+    defer: list[str] = []
+    from_cfg: str | None = None
+    try:
+        from_cfg = select_oci_auth_registry_config_path(source)
+        leg1 = subprocess.run(
+            [
+                "oras",
+                "cp",
+                "-r",
+                "--from-registry-config",
+                from_cfg,
+                "--to-oci-layout",
+                source,
+                layout_ref,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if leg1.returncode != 0:
+            logger.error(
+                "oras cp layout bridge leg 1 (source registry) failed: %s",
+                (leg1.stderr or leg1.stdout or "").strip(),
+            )
+            return leg1, None, None, []
+
+        to_cfg, to_flags = build_pulp_destination_registry_config(client, target)
+        if not to_cfg:
+            raise OrasPublishError("Pulp registry destination config is empty for layout bridge push")
+        defer.append(to_cfg)
+        leg2_cmd = [
+            "oras",
+            "cp",
+            "-r",
+            "--from-oci-layout",
+            layout_ref,
+            "--to-registry-config",
+            to_cfg,
+            target,
+        ]
+        if to_flags:
+            leg2_cmd.extend(to_flags)
+        if registry_tls and registry_tls[0] and registry_tls[1]:
+            leg2_cmd.extend(
+                [
+                    "--to-cert-file",
+                    registry_tls[0],
+                    "--to-key-file",
+                    registry_tls[1],
+                ]
+            )
+        logger.warning(
+            "oras cp command shape: %s",
+            " ".join(_redacted_oras_cp_argv(leg2_cmd)),
+        )
+        leg2 = subprocess.run(leg2_cmd, capture_output=True, text=True, check=False)
+        if leg2.returncode != 0:
+            leg2_detail = (leg2.stderr or leg2.stdout or "").strip()
+            logger.error(
+                "oras cp layout bridge leg 2 (Pulp registry push) failed (exit %s): %s",
+                leg2.returncode,
+                leg2_detail,
+            )
+            if _is_oras_auth_failure(leg2):
+                log_pulp_registry_push_authorization_hint(client, target)
+            for path in defer:
+                Path(path).unlink(missing_ok=True)
+            return leg2, None, registry_tls if registry_tls else None, []
+        from .pulp_container_oci import build_pulp_destination_resolve_registry_config
+
+        resolve_cfg = build_pulp_destination_resolve_registry_config(client, target) if to_flags else to_cfg
+        if resolve_cfg and resolve_cfg != to_cfg:
+            defer.append(resolve_cfg)
+        return leg2, resolve_cfg or to_cfg, registry_tls, defer
+    finally:
+        if from_cfg:
+            Path(from_cfg).unlink(missing_ok=True)
+        shutil.rmtree(layout_root, ignore_errors=True)
+
+
+def _oras_cp_with_pulp_auth_fallback(
+    client: PulpClient,
+    source: str,
+    target: str,
+    *,
+    extra_config_paths: Sequence[str] = (),
+) -> tuple[subprocess.CompletedProcess[str], str | None, tuple[str, str] | None, list[str]]:
+    """
+    ``oras cp`` for transfer: Pulp ``cli.toml`` basic auth first, ``select-oci-auth`` on auth failure.
+
+    Returns ``(cp_result, to_registry_config_for_resolve, to_tls_cert, temp_paths_to_unlink)``.
+    """
+    from .pulp_container_oci import (
+        build_pulp_cp_registry_config_for_ref,
+        build_pulp_destination_registry_config,
+        log_pulp_registry_oras_auth_diagnostics,
+        pulp_registry_credentials_from_secret_files,
+        pulp_registry_oras_client_tls,
+        uses_pulp_container_registry,
+    )
+
+    paths: list[str] = []
+    extra = tuple(extra_config_paths)
+    registry_tls = pulp_registry_oras_client_tls(client, extra_config_paths=extra)
+    from_pulp = uses_pulp_container_registry(source, client)
+    to_pulp = uses_pulp_container_registry(target, client)
+    log_pulp_registry_oras_auth_diagnostics(
+        client,
+        extra_config_paths=extra,
+        operation="oras cp",
+        registry_tls=registry_tls if to_pulp or from_pulp else None,
+        cp_dest_auth="config-only",
+    )
+
+    from_cfg, from_flags = (
+        build_pulp_cp_registry_config_for_ref(client, source, extra_config_paths=extra, side="from")
+        if from_pulp
+        else (None, [])
+    )
+    to_cfg, to_flags = build_pulp_destination_registry_config(client, target) if to_pulp else (None, [])
+    if from_cfg:
+        paths.append(from_cfg)
+    if to_cfg:
+        paths.append(to_cfg)
+
+    used_pulp_config = bool(from_cfg or to_cfg)
+    from_tls = registry_tls if from_pulp else None
+    to_tls = registry_tls if to_pulp else None
+
+    def _unlink_configs(*except_paths: str | None) -> None:
+        skip = {p for p in except_paths if p}
+        for path in paths:
+            if path not in skip:
+                Path(path).unlink(missing_ok=True)
+
+    result = _run_oras_cp_hybrid(
+        source,
+        target,
+        from_registry_config=from_cfg,
+        to_registry_config=to_cfg,
+        from_client_tls_cert=from_tls,
+        to_client_tls_cert=to_tls,
+        from_cp_flags=from_flags or None,
+        destination_cp_flags=to_flags or None,
+        pulp_client=client,
+        extra_config_paths=extra,
+    )
+    if result.returncode == 0:
+        from .pulp_container_oci import build_pulp_destination_resolve_registry_config
+
+        resolve_cfg = to_cfg
+        if to_pulp and to_flags:
+            built = build_pulp_destination_resolve_registry_config(client, target)
+            if built:
+                resolve_cfg = built
+        for path in paths:
+            if path != resolve_cfg:
+                Path(path).unlink(missing_ok=True)
+        defer = [resolve_cfg] if resolve_cfg else []
+        return result, resolve_cfg, to_tls, defer
+    if used_pulp_config and _is_oras_auth_failure(result):
+        terms_secrets = pulp_registry_credentials_from_secret_files(client, destination_only=True)
+        if terms_secrets:
+            logger.warning(
+                "oras cp auth failed with terms secret credentials; not retrying destination with select-oci-auth "
+                "(source=%s, target=%s)",
+                source,
+                target,
+            )
+            _unlink_configs()
+            return result, None, None, []
+        logger.warning(
+            "Pulp registry auth failed for oras cp; retrying source with select-oci-auth (source=%s, target=%s)",
+            source,
+            target,
+        )
+        _unlink_configs()
+        result = _run_oras_cp_hybrid(
+            source,
+            target,
+            from_registry_config=None,
+            to_registry_config=to_cfg,
+            from_client_tls_cert=from_tls,
+            to_client_tls_cert=to_tls,
+            from_cp_flags=None,
+            destination_cp_flags=None,
+            pulp_client=client,
+            extra_config_paths=extra,
+        )
+        return result, None, to_tls if to_pulp else None, []
+    _unlink_configs()
+    return result, None, None, []
 
 
 def _parse_oras_resolve_output(oci_storage: str, resolved: str) -> tuple[str, str]:
@@ -104,14 +607,26 @@ def _parse_oras_json_digest(stdout: str, repository_name: str) -> tuple[str, str
     return repo, digest
 
 
-def resolve_oci_manifest(oci_storage: str) -> tuple[str, str]:
+def resolve_oci_manifest(
+    oci_storage: str,
+    *,
+    extra_registry_config_path: str | None = None,
+    client_tls_cert: tuple[str, str] | None = None,
+    registry_config_override: str | None = None,
+) -> tuple[str, str]:
     """Resolve ``oci_storage`` to (image_ref_without_digest, digest with sha256: prefix)."""
     target = oci_storage.strip()
     if not target:
         raise OrasPublishError("oci_storage target is empty")
 
     oras_ref = oci_storage_oras_target(target)
-    resolve_result = _run_oras(["resolve", oras_ref], target)
+    resolve_result = _run_oras(
+        ["resolve", oras_ref],
+        target,
+        extra_registry_config_path=extra_registry_config_path,
+        client_tls_cert=client_tls_cert,
+        registry_config_override=registry_config_override or extra_registry_config_path,
+    )
     if resolve_result.returncode != 0:
         raise OrasPublishError(
             f"oras resolve failed (exit {resolve_result.returncode}): {resolve_result.stderr or resolve_result.stdout}"
@@ -119,7 +634,13 @@ def resolve_oci_manifest(oci_storage: str) -> tuple[str, str]:
     return _parse_oras_resolve_output(target, resolve_result.stdout or "")
 
 
-def push_pulp_results_manifest(oci_storage: str, json_content: str) -> tuple[str, str]:
+def push_pulp_results_manifest(
+    oci_storage: str,
+    json_content: str,
+    *,
+    client_tls_cert: tuple[str, str] | None = None,
+    registry_config_override: str | None = None,
+) -> tuple[str, str]:
     """
     ORAS-push JSON to ``oci_storage`` and return (image_ref_without_digest, digest).
 
@@ -142,16 +663,101 @@ def push_pulp_results_manifest(oci_storage: str, json_content: str) -> tuple[str
             ],
             target,
             cwd=tmpdir,
+            client_tls_cert=client_tls_cert,
+            registry_config_override=registry_config_override,
         )
         if push_result.returncode != 0:
             raise OrasPublishError(
                 f"oras push failed (exit {push_result.returncode}): {push_result.stderr or push_result.stdout}"
             )
 
-        return resolve_oci_manifest(target)
+        return resolve_oci_manifest(
+            target,
+            client_tls_cert=client_tls_cert,
+            registry_config_override=registry_config_override,
+        )
 
 
-def attach_pulp_results_manifest(subject_ref: str, json_content: str) -> tuple[str, str]:
+def copy_oci_artifact(
+    source_ref: str,
+    target_storage: str,
+    *,
+    extra_registry_config_path: str | None = None,
+    client_tls_cert: tuple[str, str] | None = None,
+    destination_cp_flags: list[str] | None = None,
+    pulp_client: PulpClient | None = None,
+    extra_config_paths: Sequence[str] = (),
+) -> str:
+    """
+    Copy *source_ref* to ``target_storage`` with ``oras cp`` and return digest-pinned ``repo@sha256:…``.
+
+    Used after ``transfer`` to publish the build OCI bundle into release ``ociStorage`` and record the
+    new ref on the Konflux snapshot (``components[].containerImage``).
+    """
+    from .oci_pull import normalize_oci_artifact_reference
+
+    source = normalize_oci_artifact_reference(source_ref.strip())
+    if not source or "@" not in source:
+        raise OrasPublishError("oras cp source must be digest-pinned (repo@sha256:…)")
+    target = oci_storage_oras_target(target_storage)
+    if not target:
+        raise OrasPublishError("oras cp target is empty")
+
+    logger.info("ORAS cp %s -> %s", source, target)
+    resolve_override: str | None = extra_registry_config_path
+    resolve_tls = client_tls_cert
+    tempfile_paths: list[str] = []
+    try:
+        if pulp_client is not None:
+            from .pulp_container_oci import uses_pulp_container_registry
+
+            to_pulp = uses_pulp_container_registry(target, pulp_client)
+            from_pulp = uses_pulp_container_registry(source, pulp_client)
+            if to_pulp and not from_pulp:
+                cp_result, resolve_override, resolve_tls, tempfile_paths = _copy_oci_artifact_layout_bridge(
+                    pulp_client,
+                    source,
+                    target,
+                    extra_config_paths=extra_config_paths,
+                )
+            else:
+                cp_result, resolve_override, resolve_tls, tempfile_paths = _oras_cp_with_pulp_auth_fallback(
+                    pulp_client,
+                    source,
+                    target,
+                    extra_config_paths=extra_config_paths,
+                )
+        else:
+            cp_result = _run_oras(
+                ["cp", source, target],
+                source,
+                extra_registry_config_path=extra_registry_config_path,
+                client_tls_cert=client_tls_cert,
+                destination_cp_flags=destination_cp_flags,
+            )
+        if cp_result.returncode != 0:
+            raise OrasPublishError(
+                f"oras cp failed (exit {cp_result.returncode}): {cp_result.stderr or cp_result.stdout}"
+            )
+        repo, digest = resolve_oci_manifest(
+            target_storage,
+            client_tls_cert=resolve_tls,
+            registry_config_override=resolve_override,
+            extra_registry_config_path=resolve_override,
+        )
+        return f"{repo}@{digest}"
+    finally:
+        for path in tempfile_paths:
+            Path(path).unlink(missing_ok=True)
+
+
+def attach_pulp_results_manifest(
+    subject_ref: str,
+    json_content: str,
+    *,
+    client_tls_cert: tuple[str, str] | None = None,
+    registry_config_override: str | None = None,
+) -> tuple[str, str]:
     """
     ORAS-attach updated ``pulp_results.json`` to an existing digest-pinned subject.
 
@@ -184,6 +790,8 @@ def attach_pulp_results_manifest(subject_ref: str, json_content: str) -> tuple[s
             ],
             subject,
             cwd=tmpdir,
+            client_tls_cert=client_tls_cert,
+            registry_config_override=registry_config_override,
         )
         if attach_result.returncode != 0:
             raise OrasPublishError(
@@ -192,9 +800,63 @@ def attach_pulp_results_manifest(subject_ref: str, json_content: str) -> tuple[s
         return _parse_oras_json_digest(attach_result.stdout or "", repository_name)
 
 
+def probe_pulp_registry_destination_auth(
+    client: PulpClient,
+    destination_ref: str,
+    *,
+    extra_config_paths: Sequence[str] = (),
+) -> tuple[bool, str]:
+    """
+    Probe Pulp container-registry auth with ``oras resolve``.
+
+    Returns ``(True, detail)`` when the registry accepts credentials (including manifest-not-found).
+    Returns ``(False, detail)`` when the registry denies auth before push/copy.
+    """
+    from .pulp_container_oci import (
+        build_pulp_destination_registry_config,
+        build_pulp_destination_resolve_registry_config,
+        log_pulp_registry_push_authorization_hint,
+    )
+
+    _ = extra_config_paths
+    _cp_cfg, _cp_flags = build_pulp_destination_registry_config(client, destination_ref)
+    config_path = build_pulp_destination_resolve_registry_config(client, destination_ref) or _cp_cfg
+    if not config_path:
+        return False, "no destination registry config for probe"
+    try:
+        if _cp_cfg and config_path != _cp_cfg:
+            Path(_cp_cfg).unlink(missing_ok=True)
+        result = subprocess.run(
+            [
+                "oras",
+                "resolve",
+                "--registry-config",
+                config_path,
+                destination_ref,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        detail = (result.stderr or result.stdout or "").strip()
+        if result.returncode == 0:
+            return True, detail or "resolve_ok"
+        if _is_oras_auth_failure(result):
+            log_pulp_registry_push_authorization_hint(client, destination_ref)
+            return False, detail or "auth_denied"
+        return True, detail or "resolve_non_auth_error"
+    finally:
+        Path(config_path).unlink(missing_ok=True)
+
+
 __all__ = [
     "OrasPublishError",
     "attach_pulp_results_manifest",
+    "copy_oci_artifact",
+    "merge_registry_config_paths",
+    "probe_pulp_registry_destination_auth",
     "push_pulp_results_manifest",
+    "registry_config_has_auth_for_host",
     "resolve_oci_manifest",
+    "select_oci_auth_registry_config_path",
 ]

@@ -15,10 +15,14 @@ from names import (  # noqa: E402
     BUILD_ID_PULL_GPG_VERIFY,
     BUILD_ID_PULL_SIDE_TAG,
     BUILD_ID_PULL_SIDE_TAG_OCI,
+    BUILD_ID_TRANSFER_PULP_ORAS_CP,
     BUILD_ID_UPLOAD_MINIMAL,
     BUILD_ID_UPLOAD_ORAS,
     BUILD_ID_UPLOAD_TARGET_ARCH,
+    container_distribution_api_name,
+    container_oci_names_for_cleanup,
     e2e_error_upload_repo_names,
+    e2e_pulp_container_oci_object_name,
     e2e_transfer_destination_repo_prefix,
     file_repos_for_run,
     normalize_oci_storage,
@@ -152,3 +156,31 @@ def test_scoped_oci_storage_uses_per_build_tag() -> None:
     )
     run_scoped_build = f"{BUILD_ID_PULL_SIDE_TAG_OCI}-abc123"
     assert scoped_oci_storage(base, run_scoped_build, "abc123") == f"{base}:e2e-{run_scoped_build}"
+
+
+def test_e2e_pulp_container_oci_object_name_matches_pulp_tool() -> None:
+    from pulp_tool.utils.pulp_container_oci import pulp_container_oci_object_name
+
+    ns = "konflux-artifact-storage-tenant"
+    bid = BUILD_ID_TRANSFER_PULP_ORAS_CP
+    assert e2e_pulp_container_oci_object_name(ns, bid) == pulp_container_oci_object_name(ns, bid)
+    assert e2e_pulp_container_oci_object_name("my-ns", "test/build:1") == "my-ns/oci/test-build-1"
+
+
+def test_container_distribution_api_name_flattens_slashes() -> None:
+    path = e2e_pulp_container_oci_object_name("my-ns", "test-build-1")
+    assert container_distribution_api_name(path) == "my-ns__oci__test-build-1"
+
+
+def test_container_oci_names_for_cleanup_scopes_build_ids() -> None:
+    names = container_oci_names_for_cleanup(
+        "tenant",
+        [scoped_build_id(BUILD_ID_TRANSFER_PULP_ORAS_CP, "run1")],
+        oci_storage="quay.io/ns/repo",
+    )
+    assert names == ["tenant/oci/test-transfer-pulp-oras-cp-run1"]
+
+
+def test_container_oci_names_for_cleanup_omitted_without_oci_storage() -> None:
+    assert container_oci_names_for_cleanup("tenant", ["bid"], oci_storage=None) == []
+    assert container_oci_names_for_cleanup("tenant", ["bid"], oci_storage="") == []
