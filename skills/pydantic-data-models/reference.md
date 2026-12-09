@@ -12,13 +12,15 @@ Living backlog from repo scans. **Done** items were converted in the same effort
 | `@dataclass` `SideTagUploadResult` | `pulp_tool/models/pull_workflow.py` | Uses `SideTagRpmTransfer` list |
 | `@dataclass` `ExistingDistributionInfo` | `pulp_tool/models/repository.py` | Idempotent distribution recovery |
 | `@dataclass` `ArtifactPullRunOptions` | `pulp_tool/models/artifact_pull_run.py` | (prior PR) |
+| Pull artifact location kwargs | `pulp_tool/models/pull_artifact_location.py` | `PullArtifactLocationRequest.resolve(oci_dest_dir)`; `runner_helpers` delegates |
+| Snapshot JSON mutations | `pulp_tool/models/konflux_snapshot.py` | `KonfluxSnapshotDocument`; `snapshot_update.py` thin wrappers |
+| Pull metadata ingress | `load_pull_results_document_from_location` | `results_json_io` + `load_pull_artifact_data` in `pull/download.py` |
 
 ## Backlog — good candidates
 
 | Area | Current | Suggestion |
 |------|---------|------------|
 | `pulp_tool/upload/batch_json.py` | `UploadPlan` already Pydantic | Extend with methods for plan steps instead of free functions where bundles repeat |
-| `pulp_tool/cli/runner_helpers.py` | `resolve_artifact_location_for_pull(...)` many kwargs | `PullArtifactLocationRequest` model with `.resolve()` |
 | `pulp_tool/models/artifacts.py` | `ArtifactData` | Already Pydantic; ensure pull/upload paths stop passing parallel dict slices |
 | `pulp_tool/upload/pipeline.py` | Large kwargs / local dicts | Stage context model (paths, refs, counts) if a refactor touches pipeline |
 | `SearchByResultsJson` | Plain class wrapping dict | Optional: subclass/wrap `PulpResultsDocument` slice model for removal helpers |

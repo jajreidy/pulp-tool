@@ -2,6 +2,10 @@
 Repository management for Pulp operations.
 
 This module handles repository creation, retrieval, and distribution management.
+
+Note: async setup (``_setup_repositories_impl_async``) and distribution caching are the
+natural split boundaries for a future extraction; keep a single ``PulpHelper.setup_repositories``
+entry point per CLI invocation until that refactor lands.
 """
 
 from __future__ import annotations

@@ -85,6 +85,9 @@ flowchart TB
 | Pull / transfer | `pulp_tool/pull/` + `pulp_tool/cli/artifact_pull_run.py` + `pulp_tool/models/artifact_pull_run.py` | Download helpers; **`ArtifactPullRunOptions`** → **`PullContext`**; **`pull`** = download only; **`transfer`** = promote via **`PullService.run`** |
 | Results document | `pulp_tool/models/pulp_results/` (`document.py`, `normalize.py`, `lineage.py`, …) | Canonical **`PulpResultsDocument`**: in-place mutations; wire JSON uses **`pulp_labels`** only |
 | Results JSON I/O | `pulp_tool/utils/results_json_io.py` | Local path or digest-pinned OCI ref → load/normalize document |
+| Pull results ingress | See **§3.1** | Single table for how `pulp_results.json` enters pull/transfer/OCI paths |
+| Konflux snapshot | `pulp_tool/models/konflux_snapshot.py`, `pulp_tool/utils/snapshot_update.py` | Workspace snapshot JSON mutations (`pulpResultsOciManifest`, `containerImage`) |
+| ORAS registry auth | `pulp_tool/utils/oras_publish.py` (`oras_registry_auth_cache_scope`) | Reuse `select-oci-auth` configs for one CLI invocation |
 | Update build | `pulp_tool/services/update_build.py`, `pulp_tool/cli/update_build.py` | Signing/BTS mutations + ORAS publish (requires `--artifact-results`) |
 | Snapshot update | `pulp_tool/utils/snapshot_update.py` | Release snapshot `pulpResultsOciManifest` after side-tag ORAS publish (trusted-artifact workspace) |
 | ORAS results sync | `pulp_tool/utils/pulp_results_oci_publish.py` | Shared Pulp + ORAS publish for `upload-build` and **`transfer --side-tag`** |
@@ -94,6 +97,16 @@ flowchart TB
 | Tests | `tests/` (see [tests/README.md](../tests/README.md)), `tests/support/` | Fixtures, TLS helpers |
 
 **Invariant:** production upload behavior is **CLI → `PulpHelper` → `pulp_tool.upload`** only; do not add a second orchestration path or library re-exports.
+
+### 3.1 `pulp_results.json` ingress (pull / transfer / OCI)
+
+| Entry | Resolver | Loader |
+|-------|----------|--------|
+| `pull` / `transfer` `--artifact-location` (HTTPS or file) | `PullArtifactLocationRequest.resolve` (via `runner_helpers.resolve_artifact_location_for_pull`) | `load_pull_results_document_from_location` → `PullService` / `load_pull_artifact_data` |
+| `pull` / `transfer` `--build-id` + `--namespace` | Same helper (synthesizes `…/artifacts/pulp_results.json` URL) | Same |
+| OCI manifest `@sha256:…` on CLI | `resolve_results_json_path` / `resolve_oci_transfer_artifact` (transfer) before load | `load_pull_results_document_from_location` on resolved local path |
+| `upload-build` / update-build ORAS | `resolve_results_json_path` | `load_results_document` |
+| Transfer intermediate RPM bundle (no JSON in OCI) | `resolve_oci_transfer_artifact` → ORAS bundle dir | `collect_pulled_artifacts_from_oras_bundle` (no full document load) |
 
 ---
 

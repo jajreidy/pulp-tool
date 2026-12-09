@@ -22,7 +22,7 @@ from ..models.artifact_pull_run import ArtifactPullRunOptions
 from ..services.pull_service import PullService
 from ..utils.error_handling import handle_generic_error, handle_http_error
 from ..utils.oci_pull import is_oci_artifact_reference, resolve_oci_transfer_artifact
-from ..utils.oras_publish import OrasPublishError
+from ..utils.oras_publish import OrasPublishError, oras_registry_auth_cache_scope
 
 
 def _build_distribution_client(auth: DistributionAuthSettings) -> DistributionClient | None:
@@ -60,7 +60,7 @@ def run_artifact_pull_flow(options: ArtifactPullRunOptions) -> None:
     distribution_client: DistributionClient | None = None
     run_result = None
     try:
-        with oci_pull_tempdir() as oci_dir:
+        with oci_pull_tempdir() as oci_dir, oras_registry_auth_cache_scope():
             oci_bundle_dir: str | None = None
             try:
                 loc = options.artifact_location

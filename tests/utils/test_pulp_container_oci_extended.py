@@ -12,7 +12,6 @@ from pulp_tool.utils.oras_publish import OrasPublishError
 from pulp_tool.utils.pulp_container_oci import (
     PulpContainerOciError,
     _create_container_distribution,
-    _create_container_push_repository,
     _delete_pulp_href,
     _first_result,
     _registry_host_from_cli_config,
@@ -25,6 +24,10 @@ from pulp_tool.utils.pulp_container_oci import (
     pulp_container_oci_object_name,
     pulp_registry_oras_destination_flags,
     write_pulp_registry_auth_config,
+)
+from tests.support.container_push_repository import (
+    create_container_push_repository,
+    ensure_container_push_repository_best_effort,
 )
 
 
@@ -711,32 +714,25 @@ def test_log_pulp_registry_push_authorization_hint(caplog) -> None:
 
 
 def test_ensure_container_push_repository_skips_when_exists() -> None:
-    from pulp_tool.utils.pulp_container_oci import _ensure_container_push_repository_best_effort
-
     client = MagicMock()
     with patch(
-        "pulp_tool.utils.pulp_container_oci._get_container_resource",
+        "tests.support.container_push_repository._get_container_resource",
         return_value={"pulp_href": "/repo/"},
     ):
-        _ensure_container_push_repository_best_effort(client, "ns/oci/bid")
+        ensure_container_push_repository_best_effort(client, "ns/oci/bid")
     client._create_repository.assert_not_called()
 
 
 def test_ensure_container_push_repository_logs_on_api_failure() -> None:
-    from pulp_tool.utils.pulp_container_oci import (
-        PulpContainerOciError,
-        _ensure_container_push_repository_best_effort,
-    )
-
     client = MagicMock()
     with (
-        patch("pulp_tool.utils.pulp_container_oci._get_container_resource", return_value=None),
+        patch("tests.support.container_push_repository._get_container_resource", return_value=None),
         patch(
-            "pulp_tool.utils.pulp_container_oci._create_container_push_repository",
+            "tests.support.container_push_repository.create_container_push_repository",
             side_effect=PulpContainerOciError("disallowed"),
         ),
     ):
-        _ensure_container_push_repository_best_effort(client, "ns/oci/bid")
+        ensure_container_push_repository_best_effort(client, "ns/oci/bid")
 
 
 def test_log_diagnostics_destination_only_oauth_reports_none(caplog) -> None:
@@ -870,14 +866,14 @@ def test_create_repository_uses_existing_on_uniqueness_error() -> None:
     http_err = PulpToolHTTPError("fail", response=response)
     client._create_repository.side_effect = http_err
     with patch(
-        "pulp_tool.utils.pulp_container_oci._is_distribution_uniqueness_error",
+        "tests.support.container_push_repository._is_distribution_uniqueness_error",
         return_value=True,
     ):
         with patch(
-            "pulp_tool.utils.pulp_container_oci._get_container_resource",
+            "tests.support.container_push_repository._get_container_resource",
             return_value={"pulp_href": "/repo/1/"},
         ):
-            href = _create_container_push_repository(client, "ns+bid")
+            href = create_container_push_repository(client, "ns+bid")
     assert href == "/repo/1/"
 
 
@@ -886,7 +882,7 @@ def test_create_repository_http_error_wrapped() -> None:
     response = httpx.Response(500, text="boom")
     client._create_repository.side_effect = PulpToolHTTPError("fail", response=response)
     with pytest.raises(PulpContainerOciError, match="Failed to create"):
-        _create_container_push_repository(client, "ns+bid")
+        create_container_push_repository(client, "ns+bid")
 
 
 def test_create_repository_returns_immediate_href() -> None:
@@ -895,7 +891,7 @@ def test_create_repository_returns_immediate_href() -> None:
         201,
         json={"pulp_href": "/pulp/api/v3/repositories/container/container-push/abc/"},
     )
-    href = _create_container_push_repository(client, "ns+bid")
+    href = create_container_push_repository(client, "ns+bid")
     assert href == "/pulp/api/v3/repositories/container/container-push/abc/"
 
 
@@ -905,7 +901,7 @@ def test_create_repository_via_task() -> None:
     client.wait_for_finished_task.return_value = MagicMock(
         created_resources=["/pulp/api/v3/repositories/container/container-push/abc/"]
     )
-    href = _create_container_push_repository(client, "ns+bid")
+    href = create_container_push_repository(client, "ns+bid")
     assert "container-push" in href
 
 
@@ -913,7 +909,7 @@ def test_create_repository_unexpected_response() -> None:
     client = MagicMock()
     client._create_repository.return_value = httpx.Response(200, json={})
     with pytest.raises(PulpContainerOciError, match="Unexpected create"):
-        _create_container_push_repository(client, "ns+bid")
+        create_container_push_repository(client, "ns+bid")
 
 
 def test_create_distribution_existing_on_uniqueness() -> None:
@@ -1013,7 +1009,7 @@ def test_create_repository_task_without_created_resource() -> None:
     client._create_repository.return_value = httpx.Response(202, json={"task": "/tasks/1/"})
     client.wait_for_finished_task.return_value = MagicMock(created_resources=[])
     with pytest.raises(PulpContainerOciError, match="did not create a repository"):
-        _create_container_push_repository(client, "ns+bid")
+        create_container_push_repository(client, "ns+bid")
 
 
 def test_create_distribution_http_error_wrapped() -> None:

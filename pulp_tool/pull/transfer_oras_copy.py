@@ -21,16 +21,14 @@ logger = logging.getLogger(__name__)
 
 
 def _resolve_copy_source(context: PullContext) -> str:
-    source = (getattr(context, "oras_cp_source", None) or "").strip()
-    if not source:
-        source = (context.artifact_location or "").strip()
-    if not is_oci_artifact_reference(source):
+    source = context.effective_oras_cp_source_ref()
+    if not source or not is_oci_artifact_reference(source):
         raise ValueError("--oras-cp-source or digest-pinned OCI --artifact-location is required for OCI copy")
     return normalize_oci_artifact_reference(source)
 
 
 def _require_snapshot_path(context: PullContext) -> str:
-    snapshot_path = (getattr(context, "snapshot_path", None) or "").strip()
+    snapshot_path = (context.snapshot_path or "").strip()
     if not snapshot_path:
         raise ValueError("--snapshot-path is required when using --oras-cp-target or --pulp-oras-cp-target")
     return snapshot_path
@@ -42,7 +40,7 @@ def _transfer_pulp_oras_copy_kwargs(context: PullContext) -> tuple[PulpClient, d
     if not config_path:
         raise ValueError("destination --config is required for Pulp registry oras cp auth")
     extra_cfg_paths: list[str] = []
-    source_cfg = (getattr(context, "transfer_source_config_path", None) or "").strip()
+    source_cfg = (context.transfer_source_config_path or "").strip()
     if source_cfg:
         extra_cfg_paths.append(source_cfg)
     client = PulpClient.create_from_config_file(
@@ -87,8 +85,8 @@ def finalize_transfer_oras_copy(context: PullContext) -> None:
     before ``create-trusted-artifact``), but updates ``components[].containerImage`` instead of
     ``rpmsToPublish`` SBOM paths.
     """
-    target = (getattr(context, "oras_cp_target", None) or "").strip()
-    if not target:
+    target = (context.oras_cp_target or "").strip()
+    if not context.oras_cp_target_enabled():
         return
 
     source = _resolve_copy_source(context)
@@ -118,7 +116,7 @@ def finalize_transfer_pulp_oras_cp(context: PullContext) -> None:
     When ``--pulp-oras-cp-target`` is set, provision Pulp container registry storage (path ``namespace/oci/build-id``),
     ``oras cp`` the source bundle into it, and rewrite snapshot ``containerImage``.
     """
-    if not getattr(context, "pulp_oras_cp_target", False):
+    if not context.pulp_oras_cp_target_enabled():
         return
 
     source = _resolve_copy_source(context)
@@ -158,9 +156,9 @@ def finalize_transfer_pulp_oras_cp(context: PullContext) -> None:
 
 def finalize_transfer_oci_post_copy(context: PullContext) -> None:
     """Run post-transfer OCI copy for ``--oras-cp-target`` and/or ``--pulp-oras-cp-target``."""
-    if (getattr(context, "oras_cp_target", None) or "").strip():
+    if context.oras_cp_target_enabled():
         finalize_transfer_oras_copy(context)
-    if getattr(context, "pulp_oras_cp_target", False):
+    if context.pulp_oras_cp_target_enabled():
         finalize_transfer_pulp_oras_cp(context)
 
 

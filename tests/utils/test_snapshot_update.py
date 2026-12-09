@@ -119,7 +119,7 @@ class TestUpdateSnapshotComponentContainerImages:
     def test_component_must_be_object(self, tmp_path: Path) -> None:
         snapshot = tmp_path / "snapshot.json"
         snapshot.write_text('{"components": [1]}\n', encoding="utf-8")
-        with pytest.raises(TypeError):
+        with pytest.raises(TypeError, match="component must be an object"):
             update_snapshot_component_container_images(snapshot, "quay.io/x@sha256:1")
 
     def test_skips_components_without_container_image(self, tmp_path: Path) -> None:

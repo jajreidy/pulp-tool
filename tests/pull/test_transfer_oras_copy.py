@@ -10,14 +10,13 @@ from pulp_tool.pull.transfer_oras_copy import finalize_transfer_oras_copy
 
 
 def test_finalize_requires_snapshot(tmp_path: Path) -> None:
-    context = PullContext(
-        operation_label="transfer",
-        oras_cp_target="quay.io/ns/target:tag",
-        oras_cp_source="quay.io/ns/src@sha256:abc",
-        artifact_location=str(tmp_path / "pulp_results.json"),
-    )
     with pytest.raises(ValueError, match="snapshot-path"):
-        finalize_transfer_oras_copy(context)
+        PullContext(
+            operation_label="transfer",
+            oras_cp_target="quay.io/ns/target:tag",
+            oras_cp_source="quay.io/ns/src@sha256:abc",
+            artifact_location=str(tmp_path / "pulp_results.json"),
+        )
 
 
 def test_finalize_runs_cp_and_snapshot(tmp_path: Path) -> None:

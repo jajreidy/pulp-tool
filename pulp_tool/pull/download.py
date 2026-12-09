@@ -11,7 +11,7 @@ import traceback
 from typing import Any
 
 import httpx
-from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
+from pydantic import AnyHttpUrl, TypeAdapter
 
 from ..api import DistributionClient, PulpClient
 from ..exceptions import PulpToolChecksumError, PulpToolError
@@ -23,6 +23,7 @@ from ..models.results import DownloadResult
 from ..utils import PulpHelper, determine_build_id, extract_metadata_from_artifact_json
 from ..utils.artifact_detection import categorize_artifacts_by_type
 from ..utils.config_manager import ConfigManager
+from ..utils.results_json_io import ResultsJsonIOError, load_pull_results_document_from_location
 from ..utils.transfer_repository_naming import transfer_destination_repository_base_name
 
 
@@ -202,7 +203,7 @@ def setup_repositories_if_needed(
         repository_helper = PulpHelper(
             client,
             parent_package=parent_package,
-            repository_name_prefix=getattr(args, "transfer_repository_name_prefix", None),
+            repository_name_prefix=args.transfer_repository_name_prefix,
         )
         repositories = repository_helper.setup_repositories(build_id)
         logging.info("Repository setup completed for pull operations")
@@ -214,6 +215,28 @@ def setup_repositories_if_needed(
         logging.error("Traceback: %s", traceback.format_exc())
         logging.warning("Continuing with distribution-only mode")
         return None
+
+
+class PullArtifactLoadError(Exception):
+    """Pull artifact metadata could not be loaded or validated."""
+
+
+def load_pull_artifact_data(args: PullContext, distribution_client: DistributionClient | None) -> ArtifactData:
+    """Load artifact metadata for pull/transfer without exiting the process."""
+    if not args.artifact_location:
+        raise PullArtifactLoadError("No artifact location provided")
+
+    logging.debug("Loading artifact metadata from %s", args.artifact_location)
+    try:
+        artifact_json_typed = load_pull_results_document_from_location(
+            args.artifact_location,
+            distribution_client,
+        )
+    except ResultsJsonIOError as exc:
+        raise PullArtifactLoadError(str(exc)) from exc
+
+    artifacts_typed = dict(artifact_json_typed.artifacts)
+    return ArtifactData(artifact_json=artifact_json_typed, artifacts=artifacts_typed)
 
 
 def load_and_validate_artifacts(args: PullContext, distribution_client: DistributionClient | None) -> ArtifactData:
@@ -236,23 +259,11 @@ def load_and_validate_artifacts(args: PullContext, distribution_client: Distribu
     """
     import sys
 
-    if not args.artifact_location:
-        logging.error("No artifact location provided")
-        sys.exit(1)
-
-    logging.debug("Loading artifact metadata from %s", args.artifact_location)
-    artifact_json_raw = load_artifact_metadata(args.artifact_location, distribution_client)
-
     try:
-        artifact_json_typed = PulpResultsDocument.model_validate(artifact_json_raw)
-        artifact_json_typed.validate_for_pull()
-    except (ValidationError, ValueError) as exc:
-        logging.error("Artifact results JSON does not match the expected model for pull:")
+        return load_pull_artifact_data(args, distribution_client)
+    except PullArtifactLoadError as exc:
         logging.error("%s", exc)
         sys.exit(1)
-
-    artifacts_typed = dict(artifact_json_typed.artifacts)
-    return ArtifactData(artifact_json=artifact_json_typed, artifacts=artifacts_typed)
 
 
 def download_artifacts_concurrently(
@@ -365,6 +376,8 @@ __all__ = [
     "download_artifacts_concurrently",
     "load_artifact_metadata",
     "load_and_validate_artifacts",
+    "load_pull_artifact_data",
+    "PullArtifactLoadError",
     "PullDestinationSetup",
     "setup_repositories_if_needed",
 ]

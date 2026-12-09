@@ -64,7 +64,7 @@ class TestResolveArtifactLocationForPull:
         )
         assert loc == "/tmp/pulp_results.json"
 
-    @patch("pulp_tool.cli.runner_helpers.resolve_results_json_path")
+    @patch("pulp_tool.models.pull_artifact_location.resolve_results_json_path")
     def test_oras_pull_with_oci_dest_dir(self, mock_resolve: object, tmp_path: Path) -> None:
         pulled = tmp_path / "pulp_results.json"
         mock_resolve.return_value = pulled  # type: ignore[attr-defined]
@@ -89,7 +89,7 @@ class TestResolveArtifactLocationForPull:
                 oci_dest_dir=None,
             )
 
-    @patch("pulp_tool.cli.runner_helpers.resolve_results_json_path")
+    @patch("pulp_tool.models.pull_artifact_location.resolve_results_json_path")
     def test_oras_pull_maps_results_json_io_error(self, mock_resolve: object, tmp_path: Path) -> None:
         mock_resolve.side_effect = ResultsJsonIOError("oras failed")  # type: ignore[attr-defined]
         with pytest.raises(PullRunnerError, match="oras failed"):

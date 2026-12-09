@@ -10,17 +10,16 @@ from pulp_tool.pull.transfer_oras_copy import finalize_transfer_pulp_oras_cp
 
 
 def test_finalize_pulp_oras_cp_requires_snapshot(tmp_path: Path) -> None:
-    context = PullContext(
-        operation_label="transfer",
-        pulp_oras_cp_target=True,
-        config=str(tmp_path / "cli.toml"),
-        transfer_dest=str(tmp_path / "cli.toml"),
-        oras_cp_source="quay.io/ns/src@sha256:abc",
-        namespace="ns",
-        build_id="b1",
-    )
     with pytest.raises(ValueError, match="snapshot-path"):
-        finalize_transfer_pulp_oras_cp(context)
+        PullContext(
+            operation_label="transfer",
+            pulp_oras_cp_target=True,
+            config=str(tmp_path / "cli.toml"),
+            transfer_dest=str(tmp_path / "cli.toml"),
+            oras_cp_source="quay.io/ns/src@sha256:abc",
+            namespace="ns",
+            build_id="b1",
+        )
 
 
 def test_finalize_pulp_oras_cp_runs_provision_and_snapshot(tmp_path: Path) -> None:

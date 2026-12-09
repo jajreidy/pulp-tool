@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`load_pull_results_document_from_location`**: shared HTTPS/local loader for pull and **`transfer`** with **`PulpResultsDocument.validate_for_pull`**
+- **`PullArtifactLocationRequest`** (`pulp_tool/models/pull_artifact_location.py`) and **`KonfluxSnapshotDocument`** (`pulp_tool/models/konflux_snapshot.py`) for CLI location resolution and snapshot mutations
+- **`oras_registry_auth_cache_scope`**: process-scoped cache of Konflux **`select-oci-auth`** registry configs for one **`pull`** / **`transfer`** invocation (fewer subprocesses on OCI + **`oras cp`** paths)
 - **`transfer --pulp-oras-cp-target`**: provision Pulp [container](https://pulpproject.org/pulp_container/restapi/) registry path `namespace/oci/build-id`, `oras cp` the source bundle, and rewrite matching `components[].containerImage` in **`--snapshot-path`** (exclusive with **`--oras-cp-target`**; optional **`cli.container_registry`**)
 - **`transfer --oras-cp-target`** / **`--oras-cp-source`**: post-promotion `oras cp` to a registry target and snapshot `containerImage` update (Konflux trusted-artifact pattern)
 - **`transfer`** digest-pinned OCI **`--artifact-location`**: resolve inputs in order—attached `pulp_results` referrer, subject-layer JSON, or intermediate ORAS RPM bundle (`oras pull` + promote when JSON is absent)
@@ -19,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`PullService`** / **`transfer`**: one shared promote-upload-finalize path (download, intermediate ORAS bundle, and mainline transfer); **`PullContext`** exposes typed OCI post-copy helpers and validates **`--snapshot-path`** when **`--oras-cp-target`** or **`--pulp-oras-cp-target`** is set
+- **`--pulp-oras-cp-target`**: provision Pulp container **distribution** only (no container-push repository POST); the push repository is created on first registry push ([Pulp container push](https://pulpproject.org/pulp_container/docs/user/guides/push-image/))
+- **Docs:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §3.1 **`pulp_results.json`** ingress table; [`docs/cli-reference.md`](docs/cli-reference.md) clarifies distribution-only provisioning for **`--pulp-oras-cp-target`**
 - **`update-build`** / shared ORAS publish: when **`--oci-storage`** is on Pulp's container registry (**`packages.redhat.com`** or `cli` registry host), ORAS push/attach/resolve use **`[cli].username`/`[cli].password`** from **`--config`**
 - **`transfer --pulp-oras-cp-target`**: Pulp container-registry push auth uses **`cli.username`/`cli.password`**, Konflux **`pulp-access`** sibling secret files (including beside **`--source-config`** or TLS cert paths when destination `cli.toml` is copied elsewhere), **`select-oci-auth`** only when it includes the destination registry host, or client TLS (not OAuth API tokens)
 - **E2e Tekton:** mount the full **`pulp-access`** secret (not `cli.toml` only) so terms-based registry `username`/`password` files are available for **`--pulp-oras-cp-target`**

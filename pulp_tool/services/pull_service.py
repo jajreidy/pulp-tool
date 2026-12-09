@@ -63,14 +63,74 @@ class PullService:
     def _maybe_finalize_oras_copy(context: PullContext, error_messages: list[str]) -> None:
         if error_messages or (context.operation_label or "").strip() != "transfer":
             return
-        has_target = bool((getattr(context, "oras_cp_target", None) or "").strip())
-        has_pulp = bool(getattr(context, "pulp_oras_cp_target", False))
-        if not has_target and not has_pulp:
+        if not context.oci_post_copy_enabled():
             return
         try:
             finalize_transfer_oci_post_copy(context)
         except ValueError as exc:
             error_messages.append(str(exc))
+
+    def _transfer_promote_upload_finalize(
+        self,
+        context: PullContext,
+        *,
+        pulled_artifacts: PulledArtifacts,
+        artifact_data: ArtifactData,
+        completed: int,
+        failed: int,
+        pulp_client: "PulpClient | None",
+        destination_setup: PullDestinationSetup | None,
+        distribution_client: Optional["DistributionClient"],
+    ) -> PullRunResult:
+        """Upload promoted artifacts (or side-tag), report, and optional post-transfer OCI copy."""
+        upload_info: PulpResultsDocument | None = None
+        if pulp_client:
+            logging.info("Uploading downloaded files to Pulp repositories...")
+            upload_info = upload_downloaded_files_to_pulp(
+                pulp_client,
+                pulled_artifacts,
+                context,
+                repositories=destination_setup.repositories if destination_setup else None,
+            )
+            if context.side_tag and upload_info:
+                side_tag_upload = upload_rpms_to_side_tag_repository(
+                    pulp_client,
+                    pulled_artifacts,
+                    artifact_data,
+                    context,
+                )
+                publish_side_tag_results(
+                    pulp_client,
+                    artifact_data,
+                    context,
+                    upload_info,
+                    side_tag_upload.transfers,
+                    side_tag_distribution_base=side_tag_upload.distribution_base_url,
+                )
+            elif upload_info:
+                upload_transfer_pulp_results_json_to_artifacts(pulp_client, artifact_data, upload_info, context)
+        else:
+            logging.info("No Pulp client available, skipping upload to repositories")
+
+        generate_pull_report(pulled_artifacts, completed, failed, context, upload_info)
+
+        error_messages: list[str] = []
+        if failed > 0:
+            error_messages.append(f"{failed} artifact download(s) failed")
+        if upload_info and upload_info.has_errors:
+            error_messages.append(f"{len(upload_info.upload_errors)} upload error(s) occurred")
+
+        self._maybe_finalize_oras_copy(context, error_messages)
+
+        return PullRunResult(
+            pulled_artifacts=pulled_artifacts,
+            completed=completed,
+            failed=failed,
+            upload_info=upload_info,
+            error_messages=error_messages,
+            pulp_client=pulp_client,
+            distribution_client=distribution_client,
+        )
 
     def load_artifacts(self, context: PullContext, distribution_client: Optional["DistributionClient"]) -> ArtifactData:
         """
@@ -253,50 +313,14 @@ class PullService:
                     distribution_client=distribution_client,
                 )
 
-        upload_info: PulpResultsDocument | None = None
-        if pulp_client:
-            logging.info("Uploading ORAS bundle RPMs to Pulp repositories...")
-            upload_info = upload_downloaded_files_to_pulp(
-                pulp_client,
-                pulled_artifacts,
-                context,
-                repositories=destination_setup.repositories if destination_setup else None,
-            )
-            if context.side_tag and upload_info:
-                side_tag_upload = upload_rpms_to_side_tag_repository(
-                    pulp_client,
-                    pulled_artifacts,
-                    artifact_data,
-                    context,
-                )
-                publish_side_tag_results(
-                    pulp_client,
-                    artifact_data,
-                    context,
-                    upload_info,
-                    side_tag_upload.transfers,
-                    side_tag_distribution_base=side_tag_upload.distribution_base_url,
-                )
-            elif upload_info:
-                upload_transfer_pulp_results_json_to_artifacts(pulp_client, artifact_data, upload_info, context)
-        else:
-            logging.info("No Pulp client available, skipping upload to repositories")
-
-        generate_pull_report(pulled_artifacts, rpm_count, 0, context, upload_info)
-
-        error_messages: list[str] = []
-        if upload_info and upload_info.has_errors:
-            error_messages.append(f"{len(upload_info.upload_errors)} upload error(s) occurred")
-
-        self._maybe_finalize_oras_copy(context, error_messages)
-
-        return PullRunResult(
+        return self._transfer_promote_upload_finalize(
+            context,
             pulled_artifacts=pulled_artifacts,
+            artifact_data=artifact_data,
             completed=rpm_count,
             failed=0,
-            upload_info=upload_info,
-            error_messages=error_messages,
             pulp_client=pulp_client,
+            destination_setup=destination_setup,
             distribution_client=distribution_client,
         )
 
@@ -359,59 +383,14 @@ class PullService:
                     distribution_client=distribution_client,
                 )
 
-        upload_info: PulpResultsDocument | None = None
-        if pulp_client:
-            logging.info("Uploading downloaded files to Pulp repositories...")
-            upload_info = upload_downloaded_files_to_pulp(
-                pulp_client,
-                download_result.pulled_artifacts,
-                context,
-                repositories=destination_setup.repositories if destination_setup else None,
-            )
-            if context.side_tag and upload_info:
-                side_tag_upload = upload_rpms_to_side_tag_repository(
-                    pulp_client,
-                    download_result.pulled_artifacts,
-                    artifact_data,
-                    context,
-                )
-                publish_side_tag_results(
-                    pulp_client,
-                    artifact_data,
-                    context,
-                    upload_info,
-                    side_tag_upload.transfers,
-                    side_tag_distribution_base=side_tag_upload.distribution_base_url,
-                )
-            elif upload_info:
-                upload_transfer_pulp_results_json_to_artifacts(pulp_client, artifact_data, upload_info, context)
-        else:
-            logging.info("No Pulp client available, skipping upload to repositories")
-
-        generate_pull_report(
-            download_result.pulled_artifacts,
-            download_result.completed,
-            download_result.failed,
+        return self._transfer_promote_upload_finalize(
             context,
-            upload_info,
-        )
-
-        error_messages: list[str] = []
-        if download_result.failed > 0:
-            error_messages.append(f"{download_result.failed} artifact download(s) failed")
-        if upload_info and upload_info.has_errors:
-            error_count = len(upload_info.upload_errors)
-            error_messages.append(f"{error_count} upload error(s) occurred")
-
-        self._maybe_finalize_oras_copy(context, error_messages)
-
-        return PullRunResult(
             pulled_artifacts=download_result.pulled_artifacts,
+            artifact_data=artifact_data,
             completed=download_result.completed,
             failed=download_result.failed,
-            upload_info=upload_info,
-            error_messages=error_messages,
             pulp_client=pulp_client,
+            destination_setup=destination_setup,
             distribution_client=distribution_client,
         )
 

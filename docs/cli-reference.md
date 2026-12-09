@@ -164,7 +164,7 @@ first `/` for Konflux `namespace/pipeline-run` IDs).
 | `--oci-storage` | Conditional | Konflux `ociStorage` |
 | `--snapshot-path` | No | Trusted-artifact snapshot JSON path (side-tag ORAS: `pulpResultsOciManifest`; required with `--oras-cp-target` or `--pulp-oras-cp-target`) |
 | `--oras-cp-target` | Conditional | After success, `oras cp` source bundle to this registry target (Konflux `ociStorage` or `repo:tag`) |
-| `--pulp-oras-cp-target` | Conditional | After success, create/reuse Pulp [container](https://pulpproject.org/pulp_container/restapi/) distribution at registry path `namespace/oci/build-id`, `oras cp` into it, update snapshot `containerImage` (exclusive with `--oras-cp-target`) |
+| `--pulp-oras-cp-target` | Conditional | After success, create/reuse Pulp [container](https://pulpproject.org/pulp_container/restapi/) **distribution** at registry path `namespace/oci/build-id` (no container-push repository POST; push repo appears on first registry push), then `oras cp` into it and update snapshot `containerImage` (exclusive with `--oras-cp-target`) |
 | `--oras-cp-source` | No | Digest-pinned source for `oras cp` (default: OCI `--artifact-location` before ORAS pull) |
 | `--verify-rpm-gpg` / `--gpg-keyring` | No | RPM signature check before destination upload (destination config) |
 

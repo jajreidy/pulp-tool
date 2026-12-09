@@ -43,14 +43,13 @@ def test_ensure_creates_distribution_when_missing() -> None:
     distro_after = {"pulp_href": "/dist/", "base_path": "tenant/oci/build-1"}
     with patch(
         "pulp_tool.utils.pulp_container_oci._get_container_resource",
-        side_effect=[None, distro_after, None],
+        side_effect=[None, distro_after],
     ):
         from pulp_tool.utils.pulp_container_oci import ensure_container_push_oci_storage
 
         base_path, target = ensure_container_push_oci_storage(client, "tenant/oci/build-1")
     assert base_path == "tenant/oci/build-1"
     assert target.startswith("example.com/")
-    client._create_repository.assert_called_once()
     client._create_distribution.assert_called_once()
     client.invalidate_get_cache.assert_called()
 

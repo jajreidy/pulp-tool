@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,11 +9,9 @@ from typing import Iterator
 
 from ..models.artifacts import ArtifactMetadata
 from ..models.distribution_auth import DistributionAuthSettings
-from ..utils.config_manager import ConfigManager
+from ..models.pull_artifact_location import PullArtifactLocationError, PullArtifactLocationRequest
 from ..utils.oci_pull import is_oci_artifact_reference
-from ..utils.oras_publish import OrasPublishError
 from ..utils.results_json_io import ResultsJsonIOError, resolve_results_json_path
-from ..utils.validation.build_id import sanitize_build_id_for_repository, strip_namespace_from_build_id
 
 
 class PullRunnerError(Exception):
@@ -91,35 +88,17 @@ def resolve_artifact_location_for_pull(
     Returns:
         Local path or HTTPS URL to ``pulp_results.json``.
     """
-    if artifact_location and (namespace or build_id):
-        raise PullRunnerError("Cannot use --artifact-location with --build-id and --namespace")
-
-    location = artifact_location
-    if namespace or build_id:
-        if not (namespace and build_id):
-            raise PullRunnerError("Both --build-id and --namespace must be provided together")
-        metadata_config_path = source_config_path or dest_config_path
-        if not metadata_config_path:
-            raise PullRunnerError("--config is required when using --build-id and --namespace")
-        config_manager = ConfigManager(metadata_config_path)
-        config_manager.load()
-        base_url = config_manager.get("cli.base_url")
-        content_build_id = sanitize_build_id_for_repository(strip_namespace_from_build_id(build_id))
-        location = f"{base_url}/api/pulp-content/{namespace}/{content_build_id}/artifacts/pulp_results.json"
-        logging.info("Auto-generated artifact location: %s", location)
-    elif not location:
-        raise PullRunnerError("Either --artifact-location OR (--build-id AND --namespace) must be provided")
-
-    if location and is_oci_artifact_reference(location):
-        if oci_dest_dir is None:
-            raise PullRunnerError("Internal error: OCI artifact location requires oci_dest_dir")
-        try:
-            local_json = resolve_results_json_path(location, oci_dest_dir)
-            logging.info("ORAS-pulled pulp_results.json to %s", local_json)
-            return str(local_json)
-        except (OrasPublishError, ResultsJsonIOError) as e:
-            raise PullRunnerError(str(e)) from e
-    return location
+    request = PullArtifactLocationRequest(
+        artifact_location=artifact_location,
+        namespace=namespace,
+        build_id=build_id,
+        source_config_path=source_config_path,
+        dest_config_path=dest_config_path,
+    )
+    try:
+        return request.resolve(oci_dest_dir)
+    except PullArtifactLocationError as exc:
+        raise PullRunnerError(str(exc)) from exc
 
 
 @contextmanager
