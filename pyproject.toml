@@ -272,12 +272,13 @@ exclude_dirs = ["tests", "e2e"]
 # Keep transitive pin aligned with closed MintMaker PRs until a deliberate bump.
 # urllib3>=2.8.0: CVE-2026-97687, CVE-2026-97689 (HTTPS proxy TLS / chunked streaming).
 # virtualenv>=21.14.9: CVE-2026-113714–113776 (transitive via pre-commit).
-# certifi/filelock: PYSEC-2026-4320, CVE-2026-112907–112940 (transitive dev/httpx).
+# certifi: PYSEC-2026-4320 (transitive dev/httpx).
+# filelock>=4.3.0: CVE-2026-144333–144405 (transitive dev/uv).
 # msgpack>=1.2.3: CVE-2026-114613 (transitive via pip-audit → cachecontrol).
 [tool.uv]
 constraint-dependencies = [
     "certifi>=2026.10.19",
-    "filelock>=4.2.1",
+    "filelock>=4.3.0",
     "markdown-it-py==4.1.0",
     "msgpack>=1.2.3",
     "urllib3>=2.8.0",
