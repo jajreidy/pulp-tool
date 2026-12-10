@@ -18,17 +18,39 @@ class RpmGpgVerifyError(PulpToolError):
     """RPM signature verification failed."""
 
 
+def _rpm_db_define_args(rpmdb_path: Path) -> list[str]:
+    """
+    RPM macros for an isolated, writable database and keyring (Tekton / UBI minimal).
+
+    Without ``_keyringpath`` / ``_keyring_lockpath``, ``rpmkeys`` may still use ``/var/rpm``.
+    """
+    root = rpmdb_path.resolve()
+    pubkeys = root / "pubkeys"
+    pubkeys.mkdir(parents=True, exist_ok=True)
+    defines: list[str] = []
+    for macro, value in (
+        ("_dbpath", str(root)),
+        ("_keyringpath", f"{pubkeys}/"),
+        ("_keyring_lockpath", f"{root}/.keyring.lock"),
+    ):
+        defines.extend(["--define", f"{macro} {value}"])
+    return defines
+
+
+def _checksig_cli() -> str:
+    """RPM 6 implements package signature check in ``rpmkeys``; older releases use ``rpm``."""
+    return shutil.which("rpmkeys") or shutil.which("rpm") or "rpm"
+
+
 def _rpm_checksig_argv(rpm_file: str, *, rpmdb_path: Path | None) -> list[str]:
-    """Build ``rpm --checksig`` argv; optional isolated ``%_dbpath`` for imported keys."""
-    cmd = [
-        "rpm",
-        "--checksig",
-        "--verbose",
-        "--define",
-        "_pkgverify_level signature",
-    ]
+    """Build ``rpmkeys --checksig`` (RPM 6+) or ``rpm --checksig`` argv."""
+    cli = _checksig_cli()
+    use_rpmkeys = Path(cli).name == "rpmkeys"
+    cmd = [cli, "--checksig", "--verbose"]
+    if not use_rpmkeys:
+        cmd.extend(["--define", "_pkgverify_level signature"])
     if rpmdb_path is not None:
-        cmd.extend(["--define", f"_dbpath {rpmdb_path}"])
+        cmd.extend(_rpm_db_define_args(rpmdb_path))
     cmd.append(rpm_file)
     return cmd
 
@@ -45,7 +67,7 @@ def _checksig_indicates_valid_signature(combined: str) -> bool:
 
 
 def _rpmkeys_import_argv(asc_path: Path, *, rpmdb_path: Path) -> list[str]:
-    return ["rpmkeys", "--define", f"_dbpath {rpmdb_path}", "--import", str(asc_path)]
+    return ["rpmkeys", *_rpm_db_define_args(rpmdb_path), "--import", str(asc_path)]
 
 
 def _export_pubkey_armor(gnupg_home: Path, asc_path: Path) -> None:
@@ -103,16 +125,20 @@ def _run_rpm_checksig(path: Path, *, rpmdb_path: Path | None, env: dict[str, str
             env=env,
         )
     except FileNotFoundError:
-        raise RpmGpgVerifyError("rpm CLI not found on PATH (install rpm package in the container image)") from None
+        raise RpmGpgVerifyError(
+            "rpmkeys/rpm CLI not found on PATH (install rpm package in the container image)"
+        ) from None
 
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
-        raise RpmGpgVerifyError(f"rpm --checksig failed for {path.name}: {detail or 'non-zero exit'}")
+        tool = Path(cmd[0]).name
+        raise RpmGpgVerifyError(f"{tool} --checksig failed for {path.name}: {detail or 'non-zero exit'}")
 
     combined = f"{result.stdout}\n{result.stderr}"
     if not _checksig_indicates_valid_signature(combined):
+        tool = Path(cmd[0]).name
         raise RpmGpgVerifyError(
-            f"rpm --checksig reported missing or invalid GPG signature for {path.name}: {combined.strip()}"
+            f"{tool} --checksig reported missing or invalid GPG signature for {path.name}: {combined.strip()}"
         )
 
     logging.debug("RPM GPG check OK: %s", path.name)

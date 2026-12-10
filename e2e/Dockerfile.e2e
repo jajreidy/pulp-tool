@@ -6,10 +6,11 @@
 # ORAS CLI + select-oci-auth (Konflux release-service-utils pattern).
 FROM quay.io/konflux-ci/oras:latest@sha256:308df510e55d560fe60efc9133bd09f67a72fbeea54900f3d711f8e27fcc624f AS oras
 
-# UBI minimal has no rpm-sign package; ship Fedora rpmsign + non-glibc deps for e2e signing only.
+# UBI minimal has no rpm-sign package; ship Fedora rpmsign + matching libs for e2e signing only.
+# Keep Fedora 46 in sync with MintMaker only if bundle-rpmsign.sh still passes on UBI (GLIBCXX/OpenSSL).
 FROM quay.io/fedora/fedora:46 AS rpmsign
 COPY e2e/bundle-rpmsign.sh /usr/local/sbin/bundle-rpmsign.sh
-RUN dnf install -y rpm-sign ima-evm-utils-libs && dnf clean all && \
+RUN dnf install -y rpm-sign rpm-libs ima-evm-utils-libs && dnf clean all && \
     chmod +x /usr/local/sbin/bundle-rpmsign.sh && \
     /usr/local/sbin/bundle-rpmsign.sh && \
     LD_LIBRARY_PATH=/opt/rpmsign/lib64 /opt/rpmsign/usr/bin/rpmsign --version
@@ -37,10 +38,18 @@ RUN python3 -m pip install --no-cache-dir --upgrade pip && \
     python3 -c "import rpm_rs" && \
     rm -rf /root/.cache /tmp/.cache
 
-COPY --from=rpmsign /opt/rpmsign/usr/bin/rpmsign /usr/bin/rpmsign
+COPY --from=rpmsign /opt/rpmsign/usr/bin/rpmsign /opt/rpmsign/usr/bin/rpmsign
 COPY --from=rpmsign /opt/rpmsign/lib64/ /opt/rpmsign/lib64/
+# Fedora RPM 6 macros for signing; UBI ``rpm`` macros are 4.x and break ``rpmsign --addsign``.
+COPY --from=rpmsign /usr/lib/rpm/ /opt/rpmsign/rpm/
+RUN printf '%s\n' \
+    '#!/bin/sh' \
+    'export LD_LIBRARY_PATH=/opt/rpmsign/lib64' \
+    'exec /opt/rpmsign/usr/bin/rpmsign --define "_rpmconfigdir /opt/rpmsign/rpm" "$@"' \
+    > /usr/bin/rpmsign && \
+    chmod 755 /usr/bin/rpmsign
 ENV LD_LIBRARY_PATH=/opt/rpmsign/lib64
-RUN rpmsign --version
+RUN test -f /opt/rpmsign/lib64/libstdc++.so.6 && rpmsign --version
 
 COPY --from=oras /usr/bin/oras /usr/bin/oras
 COPY --from=oras /usr/bin/yq /usr/bin/yq

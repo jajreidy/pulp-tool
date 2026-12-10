@@ -9,7 +9,6 @@ from pathlib import Path
 
 from names import (
     CONTAINER_OCI_E2E_BUILD_IDS,
-    container_distribution_api_name,
     container_oci_names_for_cleanup,
     file_repo_names_for_cleanup,
     normalize_oci_storage,
@@ -17,48 +16,8 @@ from names import (
     rpm_repo_names_for_cleanup,
     scoped_build_id,
 )
+from container_oci_cleanup import destroy_container_push_oci
 from pulp_cli_env import env_for_pulp_cli
-
-
-def _pulp_cli_destroy_succeeded_or_missing(result: subprocess.CompletedProcess[str]) -> bool:
-    """True when destroy succeeded or the resource was already absent (idempotent cleanup)."""
-    if result.returncode == 0:
-        return True
-    text = f"{result.stderr or ''}{result.stdout or ''}".lower()
-    return "could not find" in text
-
-
-def destroy_container_push_oci(config_path: Path, registry_base_path: str, dry_run: bool = False) -> bool:
-    """Destroy a Pulp container-push repository + distribution pair (``--pulp-oras-cp-target``)."""
-    api_name = container_distribution_api_name(registry_base_path)
-    if dry_run:
-        print(f"[DRY RUN] Would destroy container distribution: {api_name}")
-        print(f"[DRY RUN] Would destroy container-push repository: {registry_base_path}")
-        return True
-    ok = True
-    # Distribution first (matches pulp_tool destroy_container_push_oci_storage).
-    for resource, label in (
-        ("distribution", api_name),
-        ("repository", registry_base_path),
-    ):
-        cmd = [
-            "pulp",
-            "--config",
-            str(config_path),
-            "container",
-            resource,
-            "destroy",
-            "--name",
-            label,
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, env=env_for_pulp_cli())
-        if not _pulp_cli_destroy_succeeded_or_missing(result):
-            print(
-                f"Warning: Failed to destroy container {resource} '{label}': {result.stderr}",
-                file=sys.stderr,
-            )
-            ok = False
-    return ok
 
 
 def destroy_resource(config_path: Path, repo_type: str, resource: str, name: str, dry_run: bool = False) -> bool:
