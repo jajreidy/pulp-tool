@@ -33,9 +33,11 @@ class TestClientInitialization:
         args = Mock()
         args.artifact_location = "/nonexistent/file.json"
         mock_client = Mock()
-        with patch("pulp_tool.pull.load_artifact_metadata") as mock_load:
-            mock_load.side_effect = FileNotFoundError("File not found")
-            with pytest.raises(FileNotFoundError):
+        from pulp_tool.utils.results_json_io import ResultsJsonIOError
+
+        with patch("pulp_tool.pull.download.load_pull_results_document_from_location") as mock_load:
+            mock_load.side_effect = ResultsJsonIOError("File not found")
+            with pytest.raises(SystemExit):
                 load_and_validate_artifacts(args, mock_client)
 
     def test_handle_pulp_upload_no_client(self) -> None:

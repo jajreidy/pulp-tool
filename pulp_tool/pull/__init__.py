@@ -14,10 +14,12 @@ Modules:
 
 from ..models.pull_workflow import PullDestinationSetup
 from .download import (
+    PullArtifactLoadError,
     _categorize_artifacts,
     download_artifacts_concurrently,
     load_and_validate_artifacts,
     load_artifact_metadata,
+    load_pull_artifact_data,
     setup_repositories_if_needed,
 )
 from .reporting import generate_pull_report
@@ -28,7 +30,9 @@ __all__ = [
     "_categorize_artifacts",
     "download_artifacts_concurrently",
     "load_artifact_metadata",
+    "PullArtifactLoadError",
     "load_and_validate_artifacts",
+    "load_pull_artifact_data",
     "setup_repositories_if_needed",
     "upload_downloaded_files_to_pulp",
     "generate_pull_report",

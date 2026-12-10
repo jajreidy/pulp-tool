@@ -16,7 +16,7 @@ from urllib.parse import urlencode, urlparse
 import httpx
 
 from ..exceptions import PulpToolHTTPError
-from ..models.pulp_api import DistributionRequest, RepositoryRequest
+from ..models.pulp_api import DistributionRequest
 from .pulp_tasks import wait_for_successful_task
 from .repository_manager import _is_distribution_uniqueness_error
 from .validation import sanitize_build_id_for_repository, validate_build_id
@@ -799,37 +799,6 @@ def _get_container_distribution(client: PulpClient, registry_base_path: str) -> 
     )
 
 
-def _container_repository_href_from_task(*, client: PulpClient, task_href: str, name: str) -> str:
-    task = client.wait_for_finished_task(task_href)
-    created = task.created_resources or []
-    for resource in created:
-        if "container-push" in resource and "repositories" in resource:
-            return resource
-    raise PulpContainerOciError(f"Container-push repository task did not create a repository: {name!r}")
-
-
-def _create_container_push_repository(client: PulpClient, name: str) -> str:
-    request = RepositoryRequest(name=name)
-    try:
-        response = client._create_repository(CONTAINER_PUSH_REPO_ENDPOINT, request)
-    except PulpToolHTTPError as exc:
-        if exc.response is not None and exc.response.status_code == 400:
-            if _is_distribution_uniqueness_error(exc.response.text):
-                existing = _get_container_resource(client, CONTAINER_PUSH_REPO_ENDPOINT, name)
-                if existing and existing.get("pulp_href"):
-                    logger.info("Using existing Pulp container-push repository %s", name)
-                    return str(existing["pulp_href"])
-        raise PulpContainerOciError(f"Failed to create container-push repository {name!r}: {exc}") from exc
-    payload = response.json()
-    href = payload.get("pulp_href")
-    if isinstance(href, str) and href.strip():
-        return href.strip()
-    task_href = payload.get("task")
-    if isinstance(task_href, str) and task_href.strip():
-        return _container_repository_href_from_task(client=client, task_href=task_href.strip(), name=name)
-    raise PulpContainerOciError(f"Unexpected create container-push repository response for {name!r}")
-
-
 def _create_container_distribution(client: PulpClient, api_name: str, base_path: str) -> None:
     """
     Create a container registry distribution (push repo is provisioned by Pulp on push).
@@ -874,30 +843,15 @@ def _get_or_create_container_distribution(client: PulpClient, registry_base_path
     return str(existing.get("base_path") or registry_base_path)
 
 
-def _ensure_container_push_repository_best_effort(client: PulpClient, registry_base_path: str) -> None:
-    """Create a container-push repository when the API allows it; otherwise rely on first registry push."""
-    existing = _get_container_resource(client, CONTAINER_PUSH_REPO_ENDPOINT, registry_base_path)
-    if existing:
-        return
-    try:
-        _create_container_push_repository(client, registry_base_path)
-        client.invalidate_get_cache()
-    except PulpContainerOciError as exc:
-        logger.info(
-            "Container-push repository %s not pre-provisioned via API (%s); expecting registry push to create it",
-            registry_base_path,
-            exc,
-        )
-
-
 def ensure_container_push_oci_storage(client: PulpClient, resource_name: str) -> tuple[str, str]:
     """
     Ensure a container registry distribution exists for push (``namespace/oci/build-id`` base path).
 
+    Container-push repositories are created by the registry on first push (Pulp API disallows POST).
+
     Returns ``(base_path, oras_copy_target)``.
     """
     base_path = _get_or_create_container_distribution(client, resource_name)
-    _ensure_container_push_repository_best_effort(client, base_path)
     target = oras_copy_target_for_base_path(client.config, base_path)
     return base_path, target
 

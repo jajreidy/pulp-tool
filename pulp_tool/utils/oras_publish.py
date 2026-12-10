@@ -101,6 +101,80 @@ def select_oci_auth_registry_config_path(oci_target: str) -> str:
         return tmp.name
 
 
+class _OrasRegistryAuthCache:
+    """Process-scoped cache of ``select-oci-auth`` config files (one CLI invocation)."""
+
+    def __init__(self) -> None:
+        self._paths: dict[tuple[str, str], str] = {}
+
+    def clear(self) -> None:
+        for path in self._paths.values():
+            Path(path).unlink(missing_ok=True)
+        self._paths.clear()
+
+    def holds(self, path: str) -> bool:
+        return path in self._paths.values()
+
+    def get(self, oci_target: str, extra_registry_config_path: str | None) -> str:
+        host = oci_target.strip().split("/", 1)[0].lower()
+        extra_key = extra_registry_config_path or ""
+        key = (host, extra_key)
+        cached = self._paths.get(key)
+        if cached:
+            return cached
+        base = select_oci_auth_registry_config_path(oci_target)
+        if extra_registry_config_path:
+            path = _write_merged_registry_config(base, extra_registry_config_path)
+            Path(base).unlink(missing_ok=True)
+        else:
+            path = base
+        self._paths[key] = path
+        return path
+
+
+_active_oras_registry_auth_cache: _OrasRegistryAuthCache | None = None
+
+
+@contextmanager
+def oras_registry_auth_cache_scope() -> Iterator[None]:
+    """Reuse ``select-oci-auth`` configs for the duration of one pull/transfer CLI run."""
+    global _active_oras_registry_auth_cache
+    cache = _OrasRegistryAuthCache()
+    _active_oras_registry_auth_cache = cache
+    try:
+        yield
+    finally:
+        cache.clear()
+        _active_oras_registry_auth_cache = None
+
+
+def registry_config_for_oras_target(
+    oci_target: str,
+    *,
+    extra_registry_config_path: str | None = None,
+) -> str:
+    """Return a registry config path for ``oci_target``, using the active cache when set."""
+    cache = _active_oras_registry_auth_cache
+    if cache is not None:
+        return cache.get(oci_target, extra_registry_config_path)
+    config_path = select_oci_auth_registry_config_path(oci_target)
+    if extra_registry_config_path:
+        merged = _write_merged_registry_config(config_path, extra_registry_config_path)
+        Path(config_path).unlink(missing_ok=True)
+        return merged
+    return config_path
+
+
+def release_ephemeral_registry_config(path: str | None) -> None:
+    """Unlink a temp registry config unless it is owned by the active ORAS auth cache."""
+    if not path:
+        return
+    cache = _active_oras_registry_auth_cache
+    if cache is not None and cache.holds(path):
+        return
+    Path(path).unlink(missing_ok=True)
+
+
 @contextmanager
 def _oci_registry_config(oci_target: str, *, extra_registry_config_path: str | None = None) -> Iterator[str]:
     """
@@ -108,6 +182,9 @@ def _oci_registry_config(oci_target: str, *, extra_registry_config_path: str | N
 
     Reads credentials from ``AUTHFILE`` or ``$HOME/.docker/config.json`` (Tekton-injected merged secrets).
     """
+    if _active_oras_registry_auth_cache is not None:
+        yield _active_oras_registry_auth_cache.get(oci_target, extra_registry_config_path)
+        return
     config_path = select_oci_auth_registry_config_path(oci_target)
     merged_path: str | None = None
     try:
@@ -213,7 +290,7 @@ def _select_registry_config_for_cp(
         write_pulp_registry_auth_config,
     )
 
-    select_path = select_oci_auth_registry_config_path(oci_ref)
+    select_path = registry_config_for_oras_target(oci_ref)
     pulp_temp: str | None = None
     try:
         if client is None or not uses_pulp_container_registry(oci_ref, client):
@@ -235,12 +312,11 @@ def _select_registry_config_for_cp(
         if not pulp_temp:
             return select_path
         merged = merge_registry_config_paths(select_path, pulp_temp)
-        Path(select_path).unlink(missing_ok=True)
-        Path(pulp_temp).unlink(missing_ok=True)
+        release_ephemeral_registry_config(select_path)
+        release_ephemeral_registry_config(pulp_temp)
         return merged
     except OrasPublishError:
-        if pulp_temp:
-            Path(pulp_temp).unlink(missing_ok=True)
+        release_ephemeral_registry_config(pulp_temp)
         return select_path
 
 
@@ -381,7 +457,7 @@ def _copy_oci_artifact_layout_bridge(
     defer: list[str] = []
     from_cfg: str | None = None
     try:
-        from_cfg = select_oci_auth_registry_config_path(source)
+        from_cfg = registry_config_for_oras_target(source)
         leg1 = subprocess.run(
             [
                 "oras",
@@ -858,5 +934,8 @@ __all__ = [
     "push_pulp_results_manifest",
     "registry_config_has_auth_for_host",
     "resolve_oci_manifest",
+    "oras_registry_auth_cache_scope",
+    "registry_config_for_oras_target",
+    "release_ephemeral_registry_config",
     "select_oci_auth_registry_config_path",
 ]

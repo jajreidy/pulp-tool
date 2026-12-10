@@ -6,6 +6,9 @@ import json
 import logging
 from pathlib import Path
 
+from pydantic import ValidationError
+
+from ..api import DistributionClient
 from ..models.pulp_results import PulpResultsDocument
 from .oci_pull import is_oci_artifact_reference, pull_pulp_results_json
 
@@ -47,6 +50,48 @@ def resolve_results_json_path(location: str, dest_dir: Path) -> Path:
     return path
 
 
+def load_pull_results_document_from_location(
+    location: str,
+    distribution_client: DistributionClient | None,
+) -> PulpResultsDocument:
+    """
+    Load and validate artifact results for pull/transfer (HTTP URL or local ``pulp_results.json``).
+
+    OCI references must be resolved to a local path before calling this helper.
+    """
+    loc = location.strip()
+    if not loc:
+        raise ResultsJsonIOError("artifact location is empty")
+    if loc.startswith(("http://", "https://")):
+        if distribution_client is None:
+            raise ResultsJsonIOError(
+                "DistributionClient required for remote artifact locations; provide via config file."
+            )
+        logging.debug("Loading pull results from URL: %s", loc)
+        try:
+            response = distribution_client.pull_artifact(loc)
+            raw = response.json()
+        except (OSError, ValueError) as exc:
+            raise ResultsJsonIOError(f"Failed to load pull results from {loc}: {exc}") from exc
+    else:
+        path = Path(loc).expanduser().resolve()
+        if not path.is_file():
+            raise ResultsJsonIOError(f"Results JSON file not found: {path}")
+        logging.debug("Loading pull results from local file: %s", path)
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ResultsJsonIOError(f"Failed to read results JSON {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ResultsJsonIOError("Results JSON root must be an object")
+    try:
+        document = PulpResultsDocument.model_validate(raw)
+        document.validate_for_pull()
+    except (ValidationError, ValueError) as exc:
+        raise ResultsJsonIOError(f"Artifact results JSON does not match the expected model for pull: {exc}") from exc
+    return document
+
+
 def load_results_document(location: str, *, dest_dir: Path) -> PulpResultsDocument:
     """Load and normalize a results document from path or OCI ref."""
     path = resolve_results_json_path(location, dest_dir)
@@ -61,6 +106,7 @@ def load_results_document(location: str, *, dest_dir: Path) -> PulpResultsDocume
 
 __all__ = [
     "ResultsJsonIOError",
+    "load_pull_results_document_from_location",
     "require_digest_pinned_oci_ref",
     "resolve_results_json_path",
     "load_results_document",

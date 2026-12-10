@@ -7,10 +7,86 @@ import pytest
 
 from pulp_tool.utils.results_json_io import (
     ResultsJsonIOError,
+    load_pull_results_document_from_location,
     load_results_document,
     require_digest_pinned_oci_ref,
     resolve_results_json_path,
 )
+
+_SAMPLE_SHA256 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+
+
+def test_load_pull_results_local_validates_for_pull(tmp_path: Path) -> None:
+    f = tmp_path / "pulp_results.json"
+    f.write_text(
+        f'{{"artifacts": {{"a.rpm": {{"url": "https://example.com/a.rpm", '
+        f'"sha256": "{_SAMPLE_SHA256}", "pulp_labels": {{}}}}}}}}',
+        encoding="utf-8",
+    )
+    doc = load_pull_results_document_from_location(str(f), None)
+    assert "a.rpm" in doc.artifacts
+
+
+def test_load_pull_results_rejects_empty_location() -> None:
+    with pytest.raises(ResultsJsonIOError, match="empty"):
+        load_pull_results_document_from_location("  ", None)
+
+
+def test_load_pull_results_http_requires_client() -> None:
+    with pytest.raises(ResultsJsonIOError, match="DistributionClient"):
+        load_pull_results_document_from_location("https://example.com/pulp_results.json", None)
+
+
+def test_load_pull_results_http_wraps_pull_errors() -> None:
+    from unittest.mock import MagicMock
+
+    client = MagicMock()
+    client.pull_artifact.side_effect = OSError("connection reset")
+    with pytest.raises(ResultsJsonIOError, match="Failed to load pull results"):
+        load_pull_results_document_from_location("https://example.com/pulp_results.json", client)
+
+
+def test_load_pull_results_http_loads_json() -> None:
+    from unittest.mock import MagicMock
+
+    client = MagicMock()
+    client.pull_artifact.return_value.json.return_value = {
+        "artifacts": {
+            "a.rpm": {
+                "url": "https://example.com/a.rpm",
+                "sha256": _SAMPLE_SHA256,
+                "pulp_labels": {},
+            },
+        },
+    }
+    doc = load_pull_results_document_from_location("https://example.com/pulp_results.json", client)
+    assert "a.rpm" in doc.artifacts
+
+
+def test_load_pull_results_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(ResultsJsonIOError, match="not found"):
+        load_pull_results_document_from_location(str(tmp_path / "missing.json"), None)
+
+
+def test_load_pull_results_invalid_validation(tmp_path: Path) -> None:
+    f = tmp_path / "pulp_results.json"
+    f.write_text('{"artifacts": {"a.rpm": {"pulp_labels": {}}}}', encoding="utf-8")
+    with pytest.raises(ResultsJsonIOError, match="expected model"):
+        load_pull_results_document_from_location(str(f), None)
+
+
+def test_load_pull_results_non_object_root(tmp_path: Path) -> None:
+    f = tmp_path / "pulp_results.json"
+    f.write_text("[]", encoding="utf-8")
+    with pytest.raises(ResultsJsonIOError, match="must be an object"):
+        load_pull_results_document_from_location(str(f), None)
+
+
+def test_load_pull_results_bad_json(tmp_path: Path) -> None:
+    f = tmp_path / "pulp_results.json"
+    f.write_text("{", encoding="utf-8")
+    with pytest.raises(ResultsJsonIOError, match="Failed to read"):
+        load_pull_results_document_from_location(str(f), None)
 
 
 def test_require_digest_pinned_rejects_bare_repo() -> None:

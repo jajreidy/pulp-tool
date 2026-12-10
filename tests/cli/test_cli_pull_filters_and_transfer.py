@@ -425,7 +425,7 @@ class TestPullCommandFiltersAndTransfer:
             mock_download.return_value = make_download_result(completed=0, failed=0)
             oci_ref = "quay.io/ns/repo@sha256:abc123"
             with patch(
-                "pulp_tool.cli.runner_helpers.resolve_results_json_path", return_value=local_json
+                "pulp_tool.models.pull_artifact_location.resolve_results_json_path", return_value=local_json
             ) as mock_oras_pull:
                 result = runner.invoke(
                     cli,
@@ -452,7 +452,7 @@ class TestPullCommandFiltersAndTransfer:
             cfg.write_text('[cli]\nbase_url = "https://pulp.example"\n')
             oci_ref = "quay.io/ns/repo@sha256:abc123"
             with patch(
-                "pulp_tool.cli.runner_helpers.resolve_results_json_path",
+                "pulp_tool.models.pull_artifact_location.resolve_results_json_path",
                 side_effect=OrasPublishError("oras pull failed (exit 1): denied"),
             ):
                 result = runner.invoke(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from .base import KonfluxBaseModel
 from .pulp_label_values import normalize_signed_by_value_for_pulp
@@ -192,6 +192,43 @@ class PullContext(KonfluxBaseModel):
         if label not in {"pull", "transfer"}:
             raise ValueError("operation_label must be 'pull' or 'transfer'")
         return label
+
+    @model_validator(mode="after")
+    def validate_snapshot_when_oci_copy(self) -> PullContext:
+        """``--snapshot-path`` is required when post-transfer OCI copy flags are set."""
+        if self.operation_label != "transfer":
+            return self
+        if self.oci_post_copy_enabled() and not (self.snapshot_path or "").strip():
+            raise ValueError("--snapshot-path is required when using --oras-cp-target or --pulp-oras-cp-target")
+        return self
+
+    def oras_cp_target_enabled(self) -> bool:
+        """True when ``--oras-cp-target`` is set."""
+        return bool((self.oras_cp_target or "").strip())
+
+    def pulp_oras_cp_target_enabled(self) -> bool:
+        """True when ``--pulp-oras-cp-target`` is set."""
+        return bool(self.pulp_oras_cp_target)
+
+    def oci_post_copy_enabled(self) -> bool:
+        """True when either post-transfer ``oras cp`` mode is active."""
+        return self.oras_cp_target_enabled() or self.pulp_oras_cp_target_enabled()
+
+    def effective_oras_cp_source_ref(self) -> str | None:
+        """
+        Digest-pinned OCI source for post-transfer copy.
+
+        Uses ``oras_cp_source`` when set, otherwise a digest-pinned ``artifact_location``.
+        """
+        from ..utils.oci_pull import is_oci_artifact_reference, normalize_oci_artifact_reference
+
+        explicit = (self.oras_cp_source or "").strip()
+        if explicit:
+            return normalize_oci_artifact_reference(explicit)
+        location = (self.artifact_location or "").strip()
+        if location and is_oci_artifact_reference(location):
+            return normalize_oci_artifact_reference(location)
+        return None
 
 
 class ArchUploadConfig(KonfluxBaseModel):

@@ -276,6 +276,7 @@ def test_finalize_oci_post_copy_invokes_both_when_configured() -> None:
         operation_label="transfer",
         oras_cp_target="quay.io/a:tag",
         pulp_oras_cp_target=True,
+        snapshot_path="/snap.json",
     )
     with (
         patch("pulp_tool.pull.transfer_oras_copy.finalize_transfer_oras_copy") as mock_ext,
@@ -286,25 +287,27 @@ def test_finalize_oci_post_copy_invokes_both_when_configured() -> None:
     mock_pulp.assert_called_once_with(context)
 
 
-def test_resolve_copy_source_requires_oci_ref() -> None:
+def test_resolve_copy_source_requires_oci_ref(tmp_path: Path) -> None:
     bad_loc = "/tmp/pulp_results.json"
+    snapshot = tmp_path / "snap.json"
+    snapshot.write_text('{"components":[]}\n', encoding="utf-8")
     ctx = PullContext(
         operation_label="transfer",
         oras_cp_target="quay.io/t:tag",
         artifact_location=bad_loc,
+        snapshot_path=str(snapshot),
     )
     with pytest.raises(ValueError, match="digest-pinned OCI"):
         finalize_transfer_oras_copy(ctx)
 
 
 def test_missing_snapshot_path_raises() -> None:
-    context = PullContext(
-        operation_label="transfer",
-        oras_cp_target="quay.io/t:tag",
-        oras_cp_source="quay.io/src@sha256:abc",
-    )
     with pytest.raises(ValueError, match="snapshot-path"):
-        finalize_transfer_oras_copy(context)
+        PullContext(
+            operation_label="transfer",
+            oras_cp_target="quay.io/t:tag",
+            oras_cp_source="quay.io/src@sha256:abc",
+        )
 
 
 def test_pulp_oras_cp_requires_destination_config() -> None:
