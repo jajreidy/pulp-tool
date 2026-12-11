@@ -20,6 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Dict, List
 
+from container_oci_cleanup import destroy_container_push_oci, destroy_container_push_oci_last_error
 from distribution_fetch import (
     DistributionFetchError,
     distribution_client_from_config,
@@ -147,6 +148,8 @@ class E2ETestSuite:
         self._transfer_oci_bundle_build_id: str | None = None
         self._gpg_keyring_dir: Path | None = None
         self._gpg_verify_pulp_results_url: str | None = None
+        self._gpg_signed_source_ready = False
+        self._gpg_signed_source_failure: str | None = None
         self._gpg_signed_rpm_name = "test.3-1.0.0-1.noarch.rpm"
 
         with open(self.config_file, "rb") as f:
@@ -1194,27 +1197,33 @@ class E2ETestSuite:
             str(snapshot_path),
             "--pulp-oras-cp-target",
         ]
+        transfer_ok = False
+        cleanup_ok = True
         try:
             exit_code, output = self.run_command(cmd, cwd=work_dir)
             if not self.assert_exit_code(0, exit_code, f"{step_label} completes"):
                 self.log_error(output)
-                return False
-            snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
-            new_image = (snap.get("components") or [{}])[0].get("containerImage") or ""
-            if "@sha256:" not in new_image:
-                self.stats.failed += 1
-                self.log_error(f"{step_label}: snapshot containerImage not digest-pinned: {new_image!r}")
-                return False
-            expected_name = e2e_pulp_container_oci_object_name(self.namespace, build_id)
-            if expected_name not in new_image:
-                self.stats.failed += 1
-                self.log_error(f"{step_label}: expected {expected_name!r} in snapshot ref {new_image!r}")
-                return False
-            self.stats.passed += 1
-            self.log_success(f"{step_label}: snapshot containerImage OK ({new_image[:80]}…)")
-            return True
+            else:
+                snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
+                new_image = (snap.get("components") or [{}])[0].get("containerImage") or ""
+                if "@sha256:" not in new_image:
+                    self.stats.failed += 1
+                    self.log_error(f"{step_label}: snapshot containerImage not digest-pinned: {new_image!r}")
+                else:
+                    expected_name = e2e_pulp_container_oci_object_name(self.namespace, build_id)
+                    if expected_name not in new_image:
+                        self.stats.failed += 1
+                        self.log_error(
+                            f"{step_label}: expected {expected_name!r} in snapshot ref {new_image!r}"
+                        )
+                    else:
+                        self.stats.passed += 1
+                        self.log_success(f"{step_label}: snapshot containerImage OK ({new_image[:80]}…)")
+                        transfer_ok = True
         finally:
-            self._cleanup_pulp_container_oci_storage(build_id, config_path=transfer_config)
+            if self.real_server:
+                cleanup_ok = self._cleanup_pulp_container_oci_storage(build_id, config_path=transfer_config)
+        return transfer_ok and cleanup_ok
 
     def _run_upload_build_oras(
         self,
@@ -2936,7 +2945,8 @@ class E2ETestSuite:
             source_rpm = matches[0] if matches else source_rpm
         if not source_rpm.is_file():
             self.stats.failed += 1
-            self.log_error(f"Missing source RPM for GPG e2e: {source_rpm}")
+            self._gpg_signed_source_failure = f"Missing source RPM for GPG e2e: {source_rpm}"
+            self.log_error(self._gpg_signed_source_failure)
             return
 
         gpg_home = self.test_dir / "gpg-keyring"
@@ -2952,7 +2962,8 @@ class E2ETestSuite:
             verify_rpm_gpg_signature(signed_rpm, gpg_keyring=str(gpg_home))
         except (OSError, subprocess.CalledProcessError, RuntimeError, RpmGpgVerifyError) as exc:
             self.stats.failed += 1
-            self.log_error(f"GPG sign failed: {exc}")
+            self._gpg_signed_source_failure = f"GPG sign failed: {exc}"
+            self.log_error(self._gpg_signed_source_failure)
             return
 
         self._gpg_keyring_dir = gpg_home
@@ -2974,6 +2985,7 @@ class E2ETestSuite:
         ]
         exit_code, output = self.run_command(upload_cmd)
         if not self.assert_exit_code(0, exit_code, "Upload GPG-signed RPM"):
+            self._gpg_signed_source_failure = "Upload GPG-signed RPM failed (see output above)"
             self.log_error(output)
             return
 
@@ -2986,6 +2998,8 @@ class E2ETestSuite:
             lambda suite: suite._execute_gpg_upload_pulp_results_reachable(pulp_results_url),
             build_id=build_id,
         )
+        self._gpg_signed_source_ready = True
+        self._gpg_signed_source_failure = None
 
     def _execute_gpg_upload_pulp_results_reachable(self, pulp_results_url: str) -> None:
         try:
@@ -3006,12 +3020,25 @@ class E2ETestSuite:
         if not self._gpg_e2e_prereqs("transfer --verify-rpm-gpg"):
             return
 
+        if not getattr(self, "_gpg_signed_source_ready", False):
+            self.stats.failed += 1
+            prior = getattr(self, "_gpg_signed_source_failure", None)
+            if prior:
+                self.log_error(f"transfer --verify-rpm-gpg blocked by test 19: {prior}")
+            else:
+                self.log_error(
+                    "transfer --verify-rpm-gpg: prerequisite test_upload_gpg_signed_rpm_source "
+                    "did not complete (run test 19 first)"
+                )
+            return
+
         pulp_results_url = self._gpg_verify_pulp_results_url
         gpg_home = self._gpg_keyring_dir
         if not pulp_results_url or not gpg_home:
-            self.skip_test(
-                "transfer --verify-rpm-gpg",
-                "prior test_upload_gpg_signed_rpm_source did not complete (sign/upload skipped or failed)",
+            self.stats.failed += 1
+            self.log_error(
+                "transfer --verify-rpm-gpg: GPG upload state missing after "
+                "test_upload_gpg_signed_rpm_source (internal e2e state error)"
             )
             return
 
@@ -3262,19 +3289,15 @@ class E2ETestSuite:
             label=f"{label} generated pulp_results",
         )
 
-    def _cleanup_pulp_container_oci_storage(self, build_id: str, *, config_path: Path) -> None:
-        from pulp_tool.api.pulp_client.client import PulpClient
-        from pulp_tool.utils.pulp_container_oci import destroy_container_push_oci_storage
-
+    def _cleanup_pulp_container_oci_storage(self, build_id: str, *, config_path: Path) -> bool:
         name = e2e_pulp_container_oci_object_name(self.namespace, build_id)
-        try:
-            client = PulpClient.create_from_config_file(str(config_path))
-            try:
-                destroy_container_push_oci_storage(client, name)
-            finally:
-                client.close()
-        except Exception as exc:  # pylint: disable=broad-except
-            self.log_error(f"Pulp container-push cleanup for {name}: {exc}")
+        if destroy_container_push_oci(config_path, name):
+            self.log_info(f"Pulp container OCI storage destroyed for {name}")
+            return True
+        self.stats.failed += 1
+        detail = destroy_container_push_oci_last_error() or "see stderr warnings above"
+        self.log_error(f"Pulp container-push cleanup for {name}: {detail}")
+        return False
 
     def test_upload_transfer_pulp_oras_cp_source(self):
         """``upload-build`` ORAS attach source for ``--pulp-oras-cp-target`` transfer."""

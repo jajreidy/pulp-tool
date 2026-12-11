@@ -11,6 +11,7 @@ from pulp_tool.utils.rpm_gpg_verify import (
     _checksig_indicates_valid_signature,
     _ephemeral_rpmdb_for_gnupg_home,
     _export_pubkey_armor,
+    _rpm_checksig_argv,
     _rpmkeys_import_argv,
     _run_rpm_checksig,
     verify_pulled_rpms_gpg,
@@ -39,7 +40,7 @@ class TestRpmGpgVerify:
         rpm_path = tmp_path / "pkg.rpm"
         rpm_path.write_bytes(b"fake")
         with patch("pulp_tool.utils.rpm_gpg_verify.subprocess.run", side_effect=FileNotFoundError):
-            with pytest.raises(RpmGpgVerifyError, match="rpm CLI not found"):
+            with pytest.raises(RpmGpgVerifyError, match="rpmkeys/rpm CLI not found"):
                 verify_rpm_gpg_signature(rpm_path)
 
     def test_rpm_checksig_failure(self, tmp_path: Path) -> None:
@@ -47,7 +48,7 @@ class TestRpmGpgVerify:
         rpm_path.write_bytes(b"fake")
         mock_result = MagicMock(returncode=1, stdout="", stderr="signature NOT OK")
         with patch("pulp_tool.utils.rpm_gpg_verify.subprocess.run", return_value=mock_result):
-            with pytest.raises(RpmGpgVerifyError, match="rpm --checksig failed"):
+            with pytest.raises(RpmGpgVerifyError, match="--checksig failed"):
                 verify_rpm_gpg_signature(rpm_path)
 
     def test_checksig_indicates_valid_signature(self) -> None:
@@ -81,10 +82,9 @@ class TestRpmGpgVerify:
         ):
             verify_rpm_gpg_signature(rpm_path, gpg_keyring=str(keyring))
             cmd = mock_run.call_args.args[0]
-            assert cmd[0] == "rpm"
+            assert cmd[0].endswith(("rpm", "rpmkeys"))
             assert "--checksig" in cmd
             assert "--verbose" in cmd
-            assert "_pkgverify_level signature" in " ".join(cmd)
             assert f"_dbpath {rpmdb}" in " ".join(cmd)
             assert mock_run.call_args.kwargs["env"]["GNUPGHOME"] == str(keyring.resolve())
 
@@ -126,16 +126,28 @@ class TestRpmGpgVerify:
                 verify_pulled_rpms_gpg([first, second], gpg_keyring=None)
             assert mock_verify.call_count == 1
 
+    def test_rpm_checksig_argv_uses_rpmkeys_on_rpm6(self, tmp_path: Path) -> None:
+        rpm_file = tmp_path / "pkg.rpm"
+        with patch("pulp_tool.utils.rpm_gpg_verify._checksig_cli", return_value="/usr/bin/rpmkeys"):
+            cmd = _rpm_checksig_argv(str(rpm_file), rpmdb_path=None)
+        assert cmd[0] == "/usr/bin/rpmkeys"
+        assert "_pkgverify_level" not in " ".join(cmd)
+
+    def test_rpm_checksig_argv_legacy_rpm_pkgverify_level(self, tmp_path: Path) -> None:
+        rpm_file = tmp_path / "pkg.rpm"
+        with patch("pulp_tool.utils.rpm_gpg_verify._checksig_cli", return_value="/usr/bin/rpm"):
+            cmd = _rpm_checksig_argv(str(rpm_file), rpmdb_path=None)
+        assert cmd[0] == "/usr/bin/rpm"
+        assert "_pkgverify_level signature" in " ".join(cmd)
+
     def test_rpmkeys_import_argv(self, tmp_path: Path) -> None:
+        from pulp_tool.utils.rpm_gpg_verify import _rpm_db_define_args
+
         asc = tmp_path / "keys.asc"
         rpmdb = tmp_path / "rpmdb"
-        assert _rpmkeys_import_argv(asc, rpmdb_path=rpmdb) == [
-            "rpmkeys",
-            "--define",
-            f"_dbpath {rpmdb}",
-            "--import",
-            str(asc),
-        ]
+        expected = ["rpmkeys", *_rpm_db_define_args(rpmdb), "--import", str(asc)]
+        assert _rpmkeys_import_argv(asc, rpmdb_path=rpmdb) == expected
+        assert (rpmdb / "pubkeys").is_dir()
 
     def test_export_pubkey_uses_gpg2_when_gpg_missing(self, tmp_path: Path) -> None:
         gnupg_home = tmp_path / "gh"
@@ -191,6 +203,7 @@ class TestRpmGpgVerify:
                 return MagicMock(returncode=0, stdout="", stderr="")
             if cmd[0] == "rpmkeys":
                 assert "--import" in cmd
+                assert any("_keyring_lockpath" in part for part in cmd)
                 return MagicMock(returncode=0, stdout="", stderr="")
             raise AssertionError(f"unexpected cmd: {cmd}")
 

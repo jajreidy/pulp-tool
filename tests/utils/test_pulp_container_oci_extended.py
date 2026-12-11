@@ -935,30 +935,27 @@ def test_create_distribution_waits_for_task() -> None:
     mock_wait.assert_called_once()
 
 
-def test_get_container_distribution_falls_back_to_base_path_query() -> None:
+def test_get_container_distribution_uses_api_name_only() -> None:
     from pulp_tool.utils.pulp_container_oci import _get_container_distribution
 
     client = MagicMock()
-    client.timeout = 30
-    client.request_params = {}
     distro = {"pulp_href": "/dist/", "base_path": "ns/bid"}
     with (
         patch(
             "pulp_tool.utils.pulp_container_oci._get_container_resource",
-            return_value=None,
-        ),
+            return_value=distro,
+        ) as mock_get,
         patch(
             "pulp_tool.utils.pulp_container_oci._get_container_resource_by_query",
-            return_value=distro,
         ) as mock_query,
     ):
         row = _get_container_distribution(client, "ns/bid")
-    mock_query.assert_called_once_with(
+    mock_get.assert_called_once_with(
         client,
         "api/v3/distributions/container/container/",
-        "base_path",
-        "ns/bid",
+        "ns__bid",
     )
+    mock_query.assert_not_called()
     assert row == distro
 
 
@@ -1032,6 +1029,64 @@ def test_container_resource_name_for_cleanup() -> None:
     assert container_resource_name_for_cleanup("ns", "bid") == "ns/oci/bid"
 
 
+def test_get_container_push_repository_tries_api_name() -> None:
+    from pulp_tool.utils.pulp_container_oci import _get_container_push_repository
+
+    client = MagicMock()
+    path = "my-ns/oci/build-1"
+    with patch(
+        "pulp_tool.utils.pulp_container_oci._get_container_resource",
+        side_effect=[None, {"pulp_href": "/repo/"}],
+    ) as mock_get:
+        row = _get_container_push_repository(client, path)
+    assert row and row["pulp_href"] == "/repo/"
+    assert mock_get.call_count == 2
+
+
+def test_get_container_push_repository_returns_none_when_names_miss() -> None:
+    from pulp_tool.utils.pulp_container_oci import _get_container_push_repository
+
+    client = MagicMock()
+    path = "my-ns/oci/build-1"
+    with (
+        patch(
+            "pulp_tool.utils.pulp_container_oci._get_container_resource",
+            side_effect=[None, None],
+        ),
+        patch(
+            "pulp_tool.utils.pulp_container_oci._get_container_resource_by_query",
+        ) as mock_query,
+    ):
+        row = _get_container_push_repository(client, path)
+    assert row is None
+    mock_query.assert_not_called()
+
+
+def test_unsupported_container_filter_response_only_for_invalid_filter_400() -> None:
+    from pulp_tool.utils.pulp_container_oci import _unsupported_container_filter_response
+
+    assert not _unsupported_container_filter_response(httpx.Response(404))
+    assert _unsupported_container_filter_response(
+        httpx.Response(400, json={"errors": ["Invalid Filter: 'base_path'"]}),
+    )
+    assert not _unsupported_container_filter_response(httpx.Response(400, text="bad request"))
+
+
+def test_get_container_resource_by_query_ignores_unsupported_filter() -> None:
+    from pulp_tool.utils.pulp_container_oci import _get_container_resource_by_query
+
+    client = MagicMock()
+    client._url.return_value = "https://example.com/api/v3/foo/"
+    client.timeout = 30
+    client.request_params = {}
+    client.session.get.return_value = httpx.Response(
+        400,
+        json={"errors": ["Invalid Filter: 'base_path'"]},
+    )
+    assert _get_container_resource_by_query(client, "api/v3/foo/", "base_path", "ns/oci/bid") is None
+    client._check_response.assert_not_called()
+
+
 def test_destroy_container_push_oci_storage() -> None:
     client = MagicMock()
     client.config = {"base_url": "https://example.com"}
@@ -1045,7 +1100,7 @@ def test_destroy_container_push_oci_storage() -> None:
             return_value={"pulp_href": "/dist/1/"},
         ),
         patch(
-            "pulp_tool.utils.pulp_container_oci._get_container_resource",
+            "pulp_tool.utils.pulp_container_oci._get_container_push_repository",
             return_value={"pulp_href": "/repo/1/"},
         ),
     ):

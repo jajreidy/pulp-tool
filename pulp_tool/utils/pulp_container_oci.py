@@ -772,6 +772,13 @@ def _get_container_resource(client: PulpClient, endpoint: str, name: str) -> dic
     return _first_result(response)
 
 
+def _unsupported_container_filter_response(response: httpx.Response) -> bool:
+    """True when Pulp rejects a query parameter (e.g. container-push repo has no ``base_path`` filter)."""
+    if response.status_code != 400:
+        return False
+    return "invalid filter" in response.text.lower()
+
+
 def _get_container_resource_by_query(
     client: PulpClient,
     endpoint: str,
@@ -780,23 +787,27 @@ def _get_container_resource_by_query(
 ) -> dict | None:
     url = client._url(f"{endpoint}?") + urlencode({param: value, "offset": 0, "limit": 1})
     response = client.session.get(url, timeout=client.timeout, **client.request_params)
+    if _unsupported_container_filter_response(response):
+        return None
     if response.status_code != 404:
         client._check_response(response, f"get container resource by {param}")
     return _first_result(response)
 
 
 def _get_container_distribution(client: PulpClient, registry_base_path: str) -> dict | None:
-    """Resolve a container distribution by API ``name`` or registry ``base_path``."""
+    """Resolve a container distribution by API ``name`` (``/`` → ``__`` in Pulp)."""
     api_name = _container_distribution_api_name(registry_base_path)
-    row = _get_container_resource(client, CONTAINER_DISTRIBUTION_ENDPOINT, api_name)
-    if row:
-        return row
-    return _get_container_resource_by_query(
-        client,
-        CONTAINER_DISTRIBUTION_ENDPOINT,
-        "base_path",
-        registry_base_path,
-    )
+    return _get_container_resource(client, CONTAINER_DISTRIBUTION_ENDPOINT, api_name)
+
+
+def _get_container_push_repository(client: PulpClient, registry_base_path: str) -> dict | None:
+    """Resolve a container-push repository (created on first registry push)."""
+    api_name = _container_distribution_api_name(registry_base_path)
+    for name in (registry_base_path, api_name):
+        row = _get_container_resource(client, CONTAINER_PUSH_REPO_ENDPOINT, name)
+        if row:
+            return row
+    return None
 
 
 def _create_container_distribution(client: PulpClient, api_name: str, base_path: str) -> None:
@@ -881,7 +892,7 @@ def destroy_container_push_oci_storage(client: PulpClient, registry_base_path: s
     if distro and distro.get("pulp_href"):
         logger.info("Deleting Pulp container distribution %s (base_path=%s)", api_name, registry_base_path)
         _delete_pulp_href(client, str(distro["pulp_href"]))
-    repo = _get_container_resource(client, CONTAINER_PUSH_REPO_ENDPOINT, registry_base_path)
+    repo = _get_container_push_repository(client, registry_base_path)
     if repo and repo.get("pulp_href"):
         logger.info("Deleting Pulp container-push repository %s", registry_base_path)
         _delete_pulp_href(client, str(repo["pulp_href"]))

@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **E2e image build:** **`e2e/bundle-rpmsign.sh`** ships Fedora **`librpm`/`librpmsign`**, OpenSSL 4, **`libimaevm.so.6`**, and **`libstdc++.so.6`** so **`rpmsign`** on UBI does not use the older UBI **`rpm`** / C++ runtime after MintMaker Fedora 46 bumps
 - **`transfer`** (non-side-tag): after promoting RPMs to the destination, upload an updated **`pulp_results.json`** to the destination **artifacts** repository so Pulp file content lists include **`relative_path: pulp_results.json`** (e.g. RPM-only **`--content-types rpm`** + **`--verify-rpm-gpg`** previously left that repo empty)
 - **`make release-publish`:** infer GitHub **`owner/repo`** from **`RELEASE_GIT_REMOTE`** (not **`GITHUB_REPOSITORY`**) when syncing **`autorelease`** labels; skip tag push when the tag already exists but still mark the release PR; optional **`git config pulp-tool.releaseGitRemote`** ([523696c](https://github.com/konflux-ci/pulp-tool/commit/523696c))
 - **CI (Python 3.15):** set **`asyncio_default_fixture_loop_scope = function`** so pytest-asyncio’s deprecation warning is not promoted to error by **`filterwarnings`** ([523696c](https://github.com/konflux-ci/pulp-tool/commit/523696c))

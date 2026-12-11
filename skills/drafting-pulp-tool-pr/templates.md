@@ -43,6 +43,8 @@ On confirmation, write **only the PR body** (sections above) to `pr-description.
 
 Provide **one** commit message for the whole PR (squash branch to a single commit before merge). Do not suggest a series of commit messages for follow-up fixes.
 
+**Agents:** On an open PR branch, do **not** run a new `git commit` for each fix — amend the existing PR commit and force-push with lease. See **one-commit-per-pr** (`skills/one-commit-per-pr/SKILL.md`). Collapse accidental multi-commit branches with `git reset --soft origin/main` and one commit before merge.
+
 ```text
 <type(scope): short description>
 

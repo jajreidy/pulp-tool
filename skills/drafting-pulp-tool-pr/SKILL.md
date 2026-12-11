@@ -18,6 +18,10 @@ After substantive code or repo changes that could ship as a PR, end with a short
 
 **Skip** when: no repo edits (Q&A only), user wants a small fix with no PR, or user already asked for PR materials.
 
+## One commit on the branch
+
+While a PR is open, agents must **not** create additional commits. Load **one-commit-per-pr** and use **`git commit --amend`** + **`git push --force-with-lease`** for follow-ups. Suggested commit message in chat is always for that **single** squashed commit.
+
 ## Workflow (on confirmation — same turn)
 
 1. Draft PR body using [templates.md](templates.md) — skeleton from `.github/PULL_REQUEST_TEMPLATE.md`.
